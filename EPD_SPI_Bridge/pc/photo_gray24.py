@@ -8,9 +8,9 @@
     第 25 级 = 纸白（不驱动）
 
 台阶约 0.034，仅 12→11（.075）一处偏大。
-出图耗时：全刷清场 26 s + 二十四遍 ~35 s ≈ 61~66 s。
+出图耗时：全刷清场 26 s + 二十四遍 ~40 s ≈ 66 s。
 
-用法： python photo_gray24.py <src.png> [gam=1.0] [off=0.209] [hi=1.0]
+用法： python photo_gray24.py <src.png> [rev=1] [blur=1.0] [gam=1.0] [off=0.209] [hi=1.0]
 """
 import sys
 import time
@@ -42,6 +42,8 @@ def _arg(name, default):
 GAM = _arg("gam", GAM)
 SOFF = _arg("off", REF[0])
 SHI = _arg("hi", REF[-1])
+BLUR = _arg("blur", 1.0)      # 平滑半径：1.0 保细节，3~4 消细线（缓变图改大）
+REV = int(_arg("rev", 1))     # 1 = 由浅往深推（先 TP2，最后 TP150）—— 实测观感更好，已设为默认
 
 
 def build(tp):
@@ -103,7 +105,7 @@ def main():
         return ms
 
     im = ImageOps.fit(Image.open(SRC).convert("L"), (W, H), method=Image.LANCZOS)
-    im = im.filter(ImageFilter.GaussianBlur(1.0))
+    im = im.filter(ImageFilter.GaussianBlur(BLUR))
     L = np.asarray(im).astype(np.float32) / 255.0
     lo, hi = np.percentile(L, 2), np.percentile(L, 99)
     L = np.clip((L - lo) / max(1e-6, hi - lo), 0, 1) ** GAM
@@ -123,7 +125,10 @@ def main():
         print(f"full clear {t['total'] * 1000:.0f} ms")
         acc = bytearray(PLANE)
         t0 = time.perf_counter()
-        for i, tp in enumerate(TP_DARK):
+        seq = [(tp, i) for i, tp in enumerate(TP_DARK)]
+        if REV:
+            seq = seq[::-1]
+        for tp, i in seq:
             mask = (lv == i)
             n = int(mask.sum())
             if not n:
