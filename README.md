@@ -270,3 +270,83 @@ R  :.586 .609 .626 .643 .718 .740 .762 .800 .834 .873 .921 .952
 | `...\Z08*\  PinScan*\` 等 | `...\EPD_TestLab\archive\` |
 
 产品固件（`GDEY075Z08_Standalone`、`EPD_Remote`、`GDEY042*`）不在本目录，仍在原处，未移动。
+
+---
+
+## 9. 图片页：SD 卡轮播（`GDEY075Z08_Standalone`）
+
+板子脱机跑 7 页轮播，第 7 页 `PAGE_IMG` 从 SD 卡 `/img` 随机或固定出一张转换好的 8 位 BMP，用 §7 那套二十四档灰推上去。源码见 `GDEY075Z08_Standalone/`。
+
+### 9.1 数据流
+
+```
+网页上传 → 客户端裁切/灰度 → 8 位 800×480 BMP → /api/put
+板子 imgLoad: 读 BMP → 2%/99% 分位拉伸 → REF 中点切成 24 档 → 24 遍单相位 LUT
+板子 imgPageShow: 清场(三色全刷 26.2 s) + 24 遍驱动(26.4 s) ≈ 53 s
+```
+
+- **拉伸口径**：`lo = 2% 分位`、`hi = 99% 分位`，和 PC 端 `photo_gray24.py` / `match_shot.py` 一字不差。网页预览也用同一套分位算，缩略图 = 上屏效果。
+- **切档**：`cuts[i] = (REF[i] + REF[i+1]) / 2`，共 **24 个切点**（第 24 档 = 纸白不驱动）。少算最后一个切点会让 208~213 这批最亮像素少一档，预览与固件就会差 10% 以上——`match_shot.py` 里这个坑已经修过。
+- **清场**：`full_3c` 三色 OTP 全刷 26.2 s（不是快刷，快刷清不干净深墨）。
+- **只往 (0,1) 驱动**：LUT 第 3 组 `0x23`，电压 `0x40` = VSH1，其余五组全零。
+
+### 9.2 网页（`web75.h` 内置）
+
+- **上传页**：选图后缩略图即按钮，点开全屏裁切器
+  - 拖动 = 平移；滚轮 = 以光标为中心缩放；另有 `＋放大 / －缩小 / 铺满 / 整图 / 复位`
+  - 画布就是 800×480 取景框，框内即上屏内容；右上角显示相对缩放倍数
+  - 确定后重算灰度 + 24 档预览，再「转换并上传全部」
+- **`/img` 列表**：每行 `固定` / `删除`，顶部显示「当前：固定 xxx / 随机」
+- **状态页**：图片页时 `/api/shot` 返回 **400×240 8 位灰度预览**（1078 B 头 + 96 KB，`row[x] = REF[lv]*255`，2×2 取样），不是空白纸
+
+### 9.3 接口
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/img` | `{"n":N,"used":bytes,"fix":"xxx.bmp","items":[{"n","s"}…]}`；**忙时返回 `{"items":null}`**（客户端必须判 items 再取 n） |
+| `GET /api/fix?name=xxx.bmp` | 固定某张；`name=0` 或空 = 回随机。固定状态在 RAM，重启恢复随机 |
+| `GET /api/del?name=xxx.bmp` | 删除；走 appTask 邮箱里 `SD.remove`，等 6 s，返回「已删除/删除失败/板子忙」 |
+| `POST /api/put` | raw body + `X-Name` 头；先整包落 400 KB PSRAM → 校验 → 写 `.part` → `SD.remove` → `SD.rename` |
+| `GET /api/page?n=7&img=xxx.bmp` | 调试用强制出指定那张；`img=0` 清掉 |
+| `GET /api/shot` | 图片页返回 400×240 灰度预览，其他页是 800×480 1bpp |
+
+### 9.4 实测
+
+| 项 | 数字 |
+|---|---|
+| 单张上传 | 0.83~0.95 s（顺利）/ 8.09 s（读卡争用） |
+| 24 张批量上传 | 20.9 s |
+| 图片页出图 | 清场 26.15~26.2 s + 驱动 26.3~26.4 s ≈ **52.9 s**（PC 桥同配方 66 s） |
+| 固件预览 | 97,078 B / 400×240 / 8bpp / 25 个灰度级 |
+| 与 PC 渲染核对 | 同源 BMP 逐像素**档位差异 0%**、灰度最大差 0 |
+| `/img` 容量 | 30 张 ≈ 11 MB（每张 385,078 B） |
+
+### 9.5 做不通 / 别重踩
+
+- **multipart 上传**：WebServer 逐字节解析，50 KB 就断 → 只能 raw body 整包收。
+- **收包期间写 SD**：appTask 正在读卡画字形，214 KB 断流 → 必须先落 PSRAM 再一次性落盘。
+- **中文构建路径**：链接阶段乱码 → 构建目录必须纯 ASCII（`C:\gdey_build\fw_ascii_build`）。
+- **`/api/img` 忙时 202**：推一页占 26~53 s，这期间扫描不出结果，返回 `{"items":null}`。网页已做 8 s × 6 次自动重试；脚本必须判 `items` 是否存在。
+- **打开 COM5**：DTR 会复位板子，串口抓日志前先想清楚。
+- **纯黑压不下去**：第 0 档（TP150）反射率 0.209，背景最黑只能到 8 位灰度 53；想更黑只能整幅提亮换对比，或干脆上三色全刷——单张成本 26 s，轮播里用不起。
+
+### 9.6 复现
+
+```powershell
+$fqbn = "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=custom14"
+
+# 源码目录含中文，先同步到纯 ASCII 副本再编
+Copy-Item -Force GDEY075Z08_Standalone\*.ino,GDEY075Z08_Standalone\img75.h,GDEY075Z08_Standalone\web75.h C:\gdey_build\fw_ascii\GDEY075Z08_Standalone\
+arduino-cli compile --fqbn $fqbn --build-path C:\gdey_build\fw_ascii_build C:\gdey_build\fw_ascii\GDEY075Z08_Standalone
+
+# 烧 merged.bin（含分区表，16 MB）
+esptool.exe --port COM5 --baud 460800 write_flash 0x0 C:\gdey_build\fw_ascii_build\GDEY075Z08_Standalone.ino.merged.bin
+```
+
+校验脚本（`tools/`）：
+
+- `make_calib.py` — 生成 800×480 校准卡（四角 L 标 + 24 条灰带 + 梳齿），用来验证几何/档位/位序
+- `measure_calib.py` / `measure_calib2.py` — 从实拍里量各档反射率，跟 REF 表对差
+- `match_shot.py` — 实拍与卡上 BMP 的 24 档渲染做同相/反相相关，判断是哪张、方向对不对（**注意 24 个切点**）
+- `diag_img.py` — 抓 COM5 串口 + 触发图片页，看 `stretch lo..hi` / `load/clear/drive` 分段耗时
+
