@@ -49,7 +49,7 @@ static const char WEB_HTML[] PROGMEM = R"html(<!doctype html><html lang="zh"><he
 *{box-sizing:border-box}
 body{font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans SC",sans-serif;margin:0;padding:14px 14px 34px;background:#f3f3f0;color:#1d1d1f}
 h1{font-size:18px;margin:0 0 12px}
-.tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px;margin-bottom:12px;-webkit-overflow-scrolling:touch}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;overflow:visible;padding-bottom:4px;margin-bottom:12px}
 .tabs button{flex:0 0 auto;border:1px solid #dcdcd6;background:#fff;border-radius:999px;padding:7px 14px;font-size:14px;color:#444}
 .tabs button.on{background:#1d1d1f;border-color:#1d1d1f;color:#fff}
 .card{background:#fff;border-radius:14px;padding:14px;margin-bottom:12px;box-shadow:0 1px 2px rgba(0,0,0,.06)}
@@ -313,7 +313,7 @@ function poll(){
  }).catch(function(){q('#cards').innerHTML='<div class="kv"><i>连接</i><b>板子没响应</b></div>'});
 }
 function render(s){
- var isFrame=(s.info===0);
+ var isFrame=(Date.now()-MODEPEND<6000)?(MODE==='frame'):(s.info===0);
  q('#cards').innerHTML=
   card('显示模式',isFrame?'电子相框':'信息轮播')+
   card('当前页',PAGES[s.page]+'　'+(s.page+1)+'/'+PAGES.length)+
@@ -640,14 +640,14 @@ function iShow(n){
  fetch('/api/page?n=7&img='+encodeURIComponent(n)).then(function(){setTimeout(poll,600)}).catch(function(){toast('跳页失败')});
 }
 // ---- 显示模式：两个大按钮，互斥，点了立刻切（固件那边 1 秒内响应）
-var MODE='info';
+var MODE='info', MODEPEND=0;   // MODEPEND：刚点完的 6 秒内不拿旧状态覆盖界面（3 s 轮询会有回包竞态）
 function setMode(m){
  if(m===MODE){return}
- MODE=m;applyMode();
+ MODE=m;MODEPEND=Date.now();applyMode();
  toast(m==='info'?'切到信息轮播…':'切到电子相框，正在出图（约 55 秒）');
  fetch('/api/cast?mode='+m).then(function(r){return r.text()}).then(function(t){
   setTimeout(poll,1200);
- }).catch(function(){toast('切换失败');poll()});
+ }).catch(function(){toast('切换失败');MODEPEND=0;poll()});
 }
 function applyMode(s){
  var m=s||MODE;MODE=m;
