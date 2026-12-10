@@ -253,6 +253,15 @@ static const uint32_t PRE_TTL = 900000; // 预渲染帧最多用 15 分钟
 
 static inline void dropPrefetch() { gReadyPage = -1; }
 
+// 轮播顺序：0..5 六页信息固定，图片页只在 gImgCast 打开时才插在最后。
+// 返回 0 表示这一轮走完了，调用方做一次三色全刷把累积的鬼影擦掉。
+static int pageAfter(int p)
+{
+  if (p == 5) return gImgCast ? PAGE_IMG : 0;
+  if (p == PAGE_IMG || p >= PAGE_COUNT) return 0;
+  return p + 1;
+}
+
 #include "web75.h"   // 网页控制台（放在 page / gReadyPage 之后，才能看到它们）
 
 static uint32_t inkOf(const uint8_t* p)
@@ -278,7 +287,7 @@ static void prefetchPage(Env& src)
   if (!allocAltPlane()) { Serial.println("prefetch off: no psram plane"); gReadyPage = -1; return; }
   Env e = src;
   int saved = page;
-  int nxt = (saved + 1) % PAGE_COUNT;
+  int nxt = pageAfter(saved);
   if (nxt == PAGE_IMG) { gReadyPage = -1; return; }   // 图片页要自己清场并 24 遍推屏，没法预渲染
   uint32_t t0 = millis();
   page = nxt;
@@ -524,15 +533,15 @@ static void appLoop()
   if (!jumped && !preDone) prefetchPage(e);    // turn 比 60 s 还短时的兜底
 
   if (!jumped) {                 // a jump already selected the page to show next
-    int nx = page + 1;
-    if (nx >= PAGE_COUNT) {
+    int nx = pageAfter(page);
+    if (nx == 0) {
       page = 0;
       // round end: one tri-colour white flush to erase the accumulated ghosting
       canvasClear(CW);
       panelShowColor();
       beat();
     } else {
-      page = nx;                 // 不用 page++ 再兜底，避免出现 page==6 时被网页读到越界
+      page = nx;                 // 不用 page++ 再兜底，避免 page==6 时被网页读到越界
     }
   }
   beat();

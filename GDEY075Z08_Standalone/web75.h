@@ -82,6 +82,15 @@ table{width:100%;border-collapse:collapse;font-size:13px}
 td{padding:8px 0;border-bottom:1px solid #f2f2ee}
 td:last-child{text-align:right;color:#666;white-space:nowrap}
 .chip{display:inline-block;width:30px;height:30px;border-radius:8px;border:1px solid #ddd;margin-right:8px;vertical-align:middle}
+.iwall{display:grid;grid-template-columns:repeat(auto-fill,minmax(146px,1fr));gap:10px;margin-top:10px}
+.it{border:1px solid #e6e6e0;border-radius:10px;overflow:hidden;background:#fafaf7}
+.it.fx{border:2px solid #c0392b}
+.itph{position:relative;width:100%;aspect-ratio:5/3;background:#eceae6;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.itph img{width:100%;height:100%;object-fit:cover;display:block}
+.itph span{font-size:12px;color:#aaa}
+.itn{font-size:11px;color:#666;padding:5px 6px 0;word-break:break-all;line-height:1.3}
+.itb{display:flex;gap:4px;padding:5px 6px 7px}
+.itb button{flex:1;padding:5px 4px!important;font-size:12px!important}
 </style></head><body>
 <h1>7.5″ 墨水屏 · 控制台</h1>
 <div class="tabs" id="tabs">
@@ -196,14 +205,20 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
    <button class="btn primary" onclick="iUpload()">转换并上传全部</button>
    <button class="btn" onclick="imgLs()">刷新 /img</button>
   </div>
-  <div class="hint">一张约 376 KB。设备正在推图（尤其图片页那 66 秒）时会返回 409，脚本会自动等 15 秒重试，不用管。</div>
+  <div class="hint">一张约 376 KB。设备正在推图（尤其图片页那 53 秒）时会返回 202/409，脚本会自动等一会儿重试，不用管。</div>
  </div>
  <div class="card"><h2>卡上 /img<span class="small" style="float:right" id="istn">—</span></h2>
   <div class="small" id="ist" style="margin-bottom:8px">—</div>
-  <div class="net" style="padding:0 0 10px"><div style="flex:1" class="small" id="fixlbl">当前：随机</div>
-   <button class="btn" onclick="iUnfix()">取消固定</button></div>
-  <table id="istt"></table>
-  <div class="hint">「固定」= 图片页永远只出这一张；取消固定就回到每轮随机。固定状态断电后失效，重启恢复随机。</div>
+  <div class="net" style="padding:0 0 10px">
+   <div style="flex:1" class="small" id="fixlbl">当前：随机</div>
+   <label style="display:flex;align-items:center;gap:6px;margin:0;font-size:12px;color:#666">
+    <input type="checkbox" id="castck" onchange="iCast(this.checked)" style="width:auto;margin:0"> 参与轮播
+   </label>
+   <button class="btn" onclick="iUnfix()">取消固定</button>
+  </div>
+  <div id="iwall" class="iwall"></div>
+  <div class="hint">点缩略图 = 现在推这一张上屏（约 53 秒）；☆ = 固定（下一轮起出这张，红框标记）；删 = 从卡上删掉。<br>
+   「参与轮播」不勾时，图片页不进轮播，只在上面点播；勾上就插在第六页之后跟着轮。</div>
  </div>
 </div>
 
@@ -538,16 +553,52 @@ function imgLs(tryN){
   q('#istn').textContent=o.n+' 张';
   q('#ist').textContent='/img 共 '+o.n+' 张 · '+sz(o.used);
   q('#fixlbl').textContent=o.fix?('当前：固定 '+o.fix):'当前：随机';
-  var h='';o.items.forEach(function(x){
-   h+='<tr><td>'+x.n+'</td><td>'+sz(x.s)+'</td><td style="white-space:nowrap">'
-    +'<button class="btn" style="padding:5px 9px" onclick="iFix(\''+x.n+'\')">'+(o.fix===x.n?'已固定':'固定')+'</button> '
-    +'<button class="btn" style="padding:5px 9px" onclick="iDel(\''+x.n+'\')">删除</button></td></tr>';
+  q('#castck').checked=!!+o.cast;
+  var h='';o.items.forEach(function(x,i){
+   x._i=i;
+   h+='<div class="it'+(o.fix===x.n?' fx':'')+'" id="it_'+i+'">'
+     +'<div class="itph" onclick="iShow(\''+x.n+'\')"><span>…</span></div>'
+     +'<div class="itn">'+x.n+'</div>'
+     +'<div class="itb">'
+     +'<button class="btn" onclick="iFix(\''+x.n+'\')">'+(o.fix===x.n?'★':'☆')+'</button>'
+     +'<button class="btn" onclick="iDel(\''+x.n+'\')">删</button>'
+     +'</div></div>';
   });
-  q('#istt').innerHTML=h;
+  q('#iwall').innerHTML=h||'<div class="small" style="padding:8px 0">卡上还没有图</div>';
+  thLoad(o.items);
  }).catch(function(){q('#ist').textContent='读取失败'});
 }
+// 缩略图串行拉：板子一次只处理一个连接，30 张一起发会把它堵住
+var THQ=[],THBusy=false;
+function thLoad(items){THQ=items.slice();THBusy=false;thStep()}
+function thStep(){
+ if(THBusy)return;
+ var x=THQ.shift();if(!x)return;
+ THBusy=true;
+ var d=document.getElementById('it_'+x._i);
+ if(!d){THBusy=false;thStep();return}
+ var box=d.firstChild;
+ function done(){THBusy=false;thStep()}
+ var im=new Image(),att=0;
+ function go(){im.src='/api/thumb?name='+encodeURIComponent(x.n)+'&v='+x.s+'&r='+att}
+ im.onload=function(){
+  if(box){box.innerHTML='';im.style.width='100%';im.style.height='100%';im.style.objectFit='cover';im.style.display='block';box.appendChild(im);box.title=x.n}
+  done()};
+ im.onerror=function(){
+  if(att++<1){setTimeout(go,600);return}      // SD 偶发读失败，重来一次
+  if(box)box.innerHTML='<span>读不到</span>';done()};
+ go();
+}
+function iShow(n){
+ toast('正在推 '+n+'（约 53 秒）');
+ fetch('/api/page?n=7&img='+encodeURIComponent(n)).then(function(){setTimeout(poll,600)}).catch(function(){toast('跳页失败')});
+}
+function iCast(on){
+ fetch('/api/cast?on='+(on?1:0)).then(function(r){return r.text()}).then(function(t){toast(t)}).catch(function(){toast('设置失败')});
+}
 function iFix(n){
- fetch('/api/fix?name='+encodeURIComponent(n)).then(function(r){return r.text()}).then(function(t){toast(t);imgLs()}).catch(function(){toast('固定失败')});
+ fetch('/api/fix?name='+encodeURIComponent(n)).then(function(r){return r.text()}).then(function(t){
+  toast(t+(q('#castck').checked?'':'，点缩略图上屏'));imgLs()}).catch(function(){toast('固定失败')});
 }
 function iUnfix(){
  fetch('/api/fix?name=0').then(function(r){return r.text()}).then(function(t){toast(t);imgLs()}).catch(function(){toast('取消失败')});
@@ -692,18 +743,18 @@ static void handleState()
   jsonEsc(cfg.cdName, cName, sizeof(cName));
   jsonEsc(cfg.ssid, cSsid, sizeof(cSsid));
   jsonEsc(gImgForce, cFix, sizeof(cFix));
-  char buf[720];
+  char buf[760];
   snprintf(buf, sizeof(buf),
            "{\"page\":%d,\"name\":\"%s\",\"turn\":%u,\"rssi\":%d,\"ip\":\"%s\","
            "\"bright\":%u,\"free\":%u,\"ink\":%lu,\"pre\":%d,\"up\":%lu,"
            "\"city\":\"%s\",\"pay\":%u,\"cdn\":\"%s\",\"cdd\":\"%s\",\"lat\":%.3f,\"lon\":%.3f,"
-           "\"ssid\":\"%s\",\"fix\":\"%s\",\"sdt\":%llu,\"sdu\":%llu}",
+           "\"ssid\":\"%s\",\"fix\":\"%s\",\"cast\":%d,\"sdt\":%llu,\"sdu\":%llu}",
            page, PAGE_NAMES[page], (unsigned)cfg.turn, (int)WiFi.RSSI(),
            WiFi.localIP().toString().c_str(), (unsigned)gLedBright,
            (unsigned)ESP.getFreeHeap(), (unsigned long)blackPixels(),
            (int)gReadyPage, (unsigned long)(millis() / 1000),
            cCity, (unsigned)cfg.payday, cName, cfg.cdDate, cfg.lat, cfg.lon,
-           cSsid, cFix, (unsigned long long)gSdTotal, (unsigned long long)gSdUsed);
+           cSsid, cFix, (int)gImgCast, (unsigned long long)gSdTotal, (unsigned long long)gSdUsed);
   web.send(200, "application/json", buf);
 }
 
@@ -844,7 +895,7 @@ static volatile bool gImgReq = false, gImgReady = false;
 static volatile bool gDelReq = false;            // 删除请求（由 appTask 落地）
 static String gDelName;
 static bool gDelOk = false;
-static char gImgJson[2000] = "";
+static char gImgJson[2600] = "";
 
 static File   gUpFile;
 static String gUpTmp, gUpDst, gUpName;
@@ -1006,7 +1057,8 @@ static void webImgPrepare()
   String fix = String(gImgForce);                     // 当前固定显示的那张，空 = 随机
   fix.replace("\"", "_"); fix.replace("\\", "_");
   String o = "{\"n\":" + String(n) + ",\"used\":" + String((unsigned long long)sum) +
-             ",\"fix\":\"" + fix + "\",\"items\":[" + items + "]}";
+             ",\"fix\":\"" + fix + "\",\"cast\":" + String(gImgCast ? 1 : 0) +
+             ",\"items\":[" + items + "]}";
   snprintf(gImgJson, sizeof(gImgJson), "%s", o.c_str());
   gImgReady = true;
   Serial.printf("web: img %d bmp, %llu bytes\n", n, (unsigned long long)sum);
@@ -1057,6 +1109,146 @@ static void handleFix()
   char b[80];
   snprintf(b, sizeof(b), "已固定 %s", gImgForce);
   web.send(200, "text/plain; charset=utf-8", b);
+}
+
+// 图片页要不要进轮播：默认不进（一轮 6 页，插一张图就多等 53 s）
+static void handleCast()
+{
+  bool on = web.hasArg("on") ? (web.arg("on").toInt() != 0) : !gImgCast;
+  gImgCast = on;
+  dropPrefetch();                     // 轮播顺序变了，"下一页"的旧帧不能再顶上来
+  web.send(200, "text/plain; charset=utf-8",
+           on ? "图片页已加入轮播（第六页之后）" : "图片页改为点播，不参与轮播");
+}
+
+// ---------------------------------------------------------------- 缩略图墙
+// 网页的 /img 列表光看文件名认不出图（02_gojo / 10_bobpatch 只能靠记）。
+// 这里出 160x96 8 位灰度 BMP：只 seek 读要用的 96 行，不读整张 385 KB。
+// 拉伸口径和 imgLoad 一字不差——用这 15360 个样本估 2%/99% 分位，按 24 个中点分档，
+// 再拿 IMG_REF 还原灰度，所以缩略图就是上屏效果。
+#define TH_W 160
+#define TH_H 96
+static uint8_t* gThFile = nullptr;      // 1078 头 + 15360 像素，PSRAM
+
+static void handleThumb()
+{
+  String nm = web.hasArg("name") ? web.arg("name") : String("");
+  nm.replace("\\", ""); nm.replace("/", "");
+  if (!imgIsBmp(nm) || nm.length() > 40) { web.send(400, "text/plain", "bad name"); return; }
+
+  File f = SD.open(String(IMG_DIR) + "/" + nm, FILE_READ);
+  if (!f) { web.send(404, "text/plain", "no file"); return; }
+
+  uint8_t hdr[54];
+  if (f.read(hdr, 54) != 54) { f.close(); web.send(400, "text/plain", "short header"); return; }
+  uint32_t off  = (uint32_t)hdr[10] | ((uint32_t)hdr[11] << 8) | ((uint32_t)hdr[12] << 16) | ((uint32_t)hdr[13] << 24);
+  int32_t  w    = (int32_t)((uint32_t)hdr[18] | ((uint32_t)hdr[19] << 8) | ((uint32_t)hdr[20] << 16) | ((uint32_t)hdr[21] << 24));
+  int32_t  hh   = (int32_t)((uint32_t)hdr[22] | ((uint32_t)hdr[23] << 8) | ((uint32_t)hdr[24] << 16) | ((uint32_t)hdr[25] << 24));
+  uint16_t bpp  = (uint16_t)(hdr[28] | (hdr[29] << 8));
+  uint32_t comp = (uint32_t)hdr[30];
+  if (w != IMG_W || (hh != IMG_H && hh != -IMG_H) || comp != 0 || (bpp != 8 && bpp != 24)) {
+    f.close(); web.send(400, "text/plain", "unsupported bmp"); return;
+  }
+
+  const uint32_t rowB = (uint32_t)w * (bpp / 8);
+  const uint32_t tot  = (uint32_t)TH_W * TH_H;
+
+  if (!gThFile) {
+    gThFile = (uint8_t*)heap_caps_malloc(1078 + tot, MALLOC_CAP_SPIRAM);
+    if (!gThFile) { f.close(); web.send(507, "text/plain", "no psram"); return; }
+  }
+  uint8_t* g = gThFile + 1078;           // 先放原始灰度，后面原地换成 REF 灰度
+
+  static uint8_t pal[256];               // 8 位图的调色板未必是灰阶，按分量算亮度
+  if (bpp == 8) {
+    f.seek(54);
+    for (int i = 0; i < 256; i++) {
+      uint8_t q[4] = {0, 0, 0, 0};
+      f.read(q, 4);
+      pal[i] = (uint8_t)(((uint32_t)q[2] * 30 + (uint32_t)q[1] * 59 + (uint32_t)q[0] * 11) / 100);
+    }
+  }
+
+  static uint32_t hist[256];
+  static uint8_t  row8[IMG_W];
+  static uint8_t  row24[IMG_W * 3];
+  memset(hist, 0, sizeof(hist));
+  const String path = String(IMG_DIR) + "/" + nm;
+  for (int ty = 0; ty < TH_H; ty++) {
+    int sy = ty * IMG_H / TH_H;                     // 0,5,10,…,475
+    int fy = (hh > 0) ? (IMG_H - 1 - sy) : sy;      // 正高度 = 底行在前
+    // SD 偶发读失败（和 appTask 的字形读卡抢卡时见过）不能直接 500，重开文件再来一次
+    uint8_t* row = g + (size_t)ty * TH_W;
+    bool okRow = false;
+    for (int att = 0; att < 4 && !okRow; att++) {
+      if (f.seek(off + (uint32_t)fy * rowB)) {
+        if (bpp == 8) okRow = (f.read(row8, rowB) == (int)rowB);
+        else          okRow = (f.read(row24, rowB) == (int)rowB);
+      }
+      if (!okRow) {
+        Serial.printf("thumb: row %d %s (att %d)\n", fy, f ? "short" : "no file", att + 1);
+        f.close();
+        delay(20);
+        f = SD.open(path, FILE_READ);
+        if (!f) { web.send(500, "text/plain", "reopen fail"); return; }
+      }
+    }
+    if (!okRow) { f.close(); web.send(500, "text/plain", "read fail"); return; }
+    if (bpp == 8) {
+      for (int tx = 0; tx < TH_W; tx++) { uint8_t v = pal[row8[tx * 5]]; row[tx] = v; hist[v]++; }
+    } else {
+      for (int tx = 0; tx < TH_W; tx++) {
+        const uint8_t* p = row24 + (size_t)tx * 15;
+        uint8_t v = (uint8_t)(((uint32_t)p[2] * 30 + (uint32_t)p[1] * 59 + (uint32_t)p[0] * 11) / 100);
+        row[tx] = v; hist[v]++;
+      }
+    }
+  }
+  f.close();
+
+  uint32_t c2 = tot * 2 / 100, c99 = tot * 99 / 100;
+  uint32_t acc = 0; int lo8 = 0, hi8 = 255; bool gotLo = false;
+  for (int v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (!gotLo && acc >= c2) { lo8 = v; gotLo = true; }
+    if (acc >= c99) { hi8 = v; break; }
+  }
+  if (hi8 <= lo8) { lo8 = 0; hi8 = 255; }
+
+  static uint8_t lut[256];
+  for (int v = 0; v < 256; v++) {
+    float L = ((float)v - (float)lo8) / (float)(hi8 - lo8);
+    if (L < 0) L = 0;
+    if (L > 1) L = 1;
+    int lv = 0;
+    for (int i = 0; i < 24; i++) if (L >= (IMG_REF[i] + IMG_REF[i + 1]) * 0.5f) lv = i + 1;
+    lut[v] = (lv >= 24) ? 255 : (uint8_t)(IMG_REF[lv] * 255.0f + 0.5f);
+  }
+  for (uint32_t i = 0; i < tot; i++) g[i] = lut[g[i]];
+
+  // 就地上下翻：BMP 正高度要求底行在前（g 是图上缘在前）
+  for (int a = 0, z = TH_H - 1; a < z; a++, z--) {
+    uint8_t* pa = g + (size_t)a * TH_W;
+    uint8_t* pz = g + (size_t)z * TH_W;
+    for (int i = 0; i < TH_W; i++) { uint8_t t = pa[i]; pa[i] = pz[i]; pz[i] = t; }
+  }
+
+  const uint32_t off2 = 1078;
+  const uint32_t fsz  = off2 + tot;
+  uint8_t* b = gThFile;
+  memset(b, 0, off2);
+  auto p32 = [](uint8_t* p, uint32_t v) { p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; p[2] = (v >> 16) & 0xFF; p[3] = (v >> 24) & 0xFF; };
+  auto p16 = [](uint8_t* p, uint16_t v) { p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; };
+  b[0] = 'B'; b[1] = 'M';
+  p32(b + 2, fsz); p32(b + 10, off2); p32(b + 14, 40);
+  p32(b + 18, TH_W); p32(b + 22, TH_H);
+  p16(b + 26, 1); p16(b + 28, 8); p32(b + 34, tot);
+  p32(b + 38, 2835); p32(b + 42, 2835); p32(b + 46, 256); p32(b + 50, 0);
+  for (int i = 0; i < 256; i++) { b[54 + i * 4] = i; b[55 + i * 4] = i; b[56 + i * 4] = i; b[57 + i * 4] = 0; }
+
+  web.setContentLength(fsz);
+  web.send(200, "image/bmp", "");
+  web.sendContent((const char*)b, fsz);
 }
 
 // ---------------------------------------------------------------- WiFi
@@ -1265,6 +1457,8 @@ static void webBegin()
   web.on("/api/img", handleImgList);
   web.on("/api/del", handleImgDel);
   web.on("/api/fix", handleFix);
+  web.on("/api/cast", handleCast);
+  web.on("/api/thumb", handleThumb);
   web.on("/api/put", HTTP_POST, handlePutDone, handlePutData);
   web.on("/api/log/clear", handleLogClear);
   web.onNotFound([]() { web.send(404, "text/plain", "404"); });

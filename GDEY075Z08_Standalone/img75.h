@@ -29,6 +29,9 @@ static uint8_t  gImgMap[256];        // 8 位灰度 → 级号
 static String   gImgLast;            // 上一轮出过哪张，避免连着重复
 // 调试用：/api/page?n=7&img=xxx.bmp 强制出指定那张，空/0 取消
 char gImgForce[32] = {0};
+// 是否把图片页插进轮播：默认 0 = 只点播（/api/page?n=7），轮播只跑六页信息页。
+// 想让它常驻当背景就置 1（配合 gImgForce 固定某张）。RAM 里存，重启回默认。
+bool gImgCast = false;
 
 // ---------------------------------------------------------------- 内存
 static bool imgAlloc()
