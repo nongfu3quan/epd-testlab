@@ -39,6 +39,9 @@ static int page = 0;
 // 网页读 page 会看到几秒钟的假页号，所以对外只报这个。
 static volatile int gPageVis = 0;
 static bool skipWait = false;
+// 两个模式互切时要求的“整屏全刷一次”（三色 OTP 波形 ~26 s）：网页置位，appTask 消费。
+volatile bool gModeFlush = false;
+volatile bool gModeFlushing = false;   // 正在刷（网页用来显示“全刷中”，别让人以为卡死）
 static void dropPrefetch();          // 定义在后面（预渲染那一节），串口/网页都要能作废旧帧
 
 // Clock window the PC refreshed every minute: x 656..784, y 0..58.
@@ -505,6 +508,26 @@ static void appLoop()
 
   webApplyPending();                        // 网页改城市 / 倒计时的请求，在这里落地
 
+  // 刚切换过显示模式：整屏三色全刷一次，把上一个模式留下的残影（尤其 24 档灰的深墨）擦干净。
+  // 切到相框时这里不用刷——出图第一步本身就是同一条 panelShowColor 全刷，重复一次白等 26 s。
+  bool flushDone = false;
+  if (gModeFlush) {
+    gModeFlush = false;
+    skipWait = false;                      // 这次切换自带的“让位”请求由下面的全刷/出图接管，别留到后面多推一张
+    if (!(cfg.imgOn && !cfg.infoOn)) {
+      gLedPaused = true;
+      canvasClear(CW);
+      uint32_t tf = millis();
+      gModeFlushing = true;
+      panelShowColor();
+      gModeFlushing = false;
+      gLedPaused = false;
+      flushDone = true;
+      Serial.printf("mode switch: tri-colour full flush %lums\n", (unsigned long)(millis() - tf));
+      beat();
+    }
+  }
+
   Env e;
   e.wx = &wx;
   e.tiles = mktTiles; e.tileN = tileN;
@@ -514,7 +537,10 @@ static void appLoop()
   // ---------------------------------------------------------------- 模式一：电子相框
   // 屏上一直是一张照片：出图 → 定格 → 到点换下一张，全程不回信息页。
   if (cfg.imgOn && !cfg.infoOn) {
-    if (page == PAGE_IMG || imgDue()) {
+    // 屏上不是照片（刚开机 / 刚从信息模式切过来 / 这张被清掉了）就立刻出一张；
+    // 只靠 imgDue() 会出问题：开机 gImgAt=0，得干等满一个换图间隔才肯出第一张。
+    if (gPageVis != PAGE_IMG || imgDue()) {
+      skipWait = false;                      // 残留的让位请求别把刚出的这张立刻打断、白推第二遍
       showImageOnce();
       ledPulseWhite(120);
       beat();
@@ -555,7 +581,7 @@ static void appLoop()
     e.newsSrc = newsSrc;
     e.quote = quote; e.quoteSrc = quoteSrc;
     Serial.printf("page=%s net=%lums\n", PAGE_NAMES[page], (unsigned long)(millis() - tNet));
-    wipeWhite();
+    if (!flushDone) wipeWhite();           // 刚全刷过就是干净纸，再白擦一遍纯属多花 10 s
   }
 
   uint32_t tDraw0 = millis();

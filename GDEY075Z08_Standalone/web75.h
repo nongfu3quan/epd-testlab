@@ -342,7 +342,7 @@ function poll(){
 function render(s){
  var isFrame=(Date.now()-MODEPEND<6000)?(MODE==='frame'):(s.info===0);
  q('#cards').innerHTML=
-  card('显示模式',isFrame?'电子相框':'信息轮播')+
+  card('显示模式',(isFrame?'电子相框':'信息轮播')+(s.fl?'　· 整屏全刷中':''))+
   card('当前页',PAGES[s.page]+'　'+(s.page+1)+'/'+PAGES.length)+
   card('网络',s.ssid+' · '+s.rssi+' dBm')+
   card('IP',s.ip)+
@@ -671,7 +671,7 @@ var MODE='info', MODEPEND=0;   // MODEPEND：刚点完的 6 秒内不拿旧状�
 function setMode(m){
  if(m===MODE){return}
  MODE=m;MODEPEND=Date.now();applyMode();
- toast(m==='info'?'切到信息轮播…':'切到电子相框，正在出图（约 55 秒）');
+ toast(m==='info'?'切到信息轮播：先整屏全刷（约 26 秒）再出首页':'切到电子相框：全刷 + 出图（约 55 秒）');
  fetch('/api/cast?mode='+m).then(function(r){return r.text()}).then(function(t){
   setTimeout(poll,1200);
  }).catch(function(){toast('切换失败');MODEPEND=0;poll()});
@@ -863,19 +863,19 @@ static void handleState()
   jsonEsc(gImgForce, cFix, sizeof(cFix));
   int pv = gPageVis;                       // 报屏上真实的页，不报预渲染时被临时改过的 page
   if (pv < 0 || pv >= PAGE_COUNT) pv = 0;
-  char buf[780];
+  char buf[820];
   snprintf(buf, sizeof(buf),
            "{\"page\":%d,\"name\":\"%s\",\"turn\":%u,\"rssi\":%d,\"ip\":\"%s\","
            "\"bright\":%u,\"free\":%u,\"ink\":%lu,\"pre\":%d,\"up\":%lu,"
            "\"city\":\"%s\",\"pay\":%u,\"cdn\":\"%s\",\"cdd\":\"%s\",\"lat\":%.3f,\"lon\":%.3f,"
-           "\"ssid\":\"%s\",\"fix\":\"%s\",\"cast\":%d,\"info\":%d,\"ieve\":%u,\"pm\":%u,\"sdt\":%llu,\"sdu\":%llu}",
+           "\"ssid\":\"%s\",\"fix\":\"%s\",\"cast\":%d,\"info\":%d,\"ieve\":%u,\"pm\":%u,\"fl\":%d,\"sdt\":%llu,\"sdu\":%llu}",
            pv, PAGE_NAMES[pv], (unsigned)cfg.turn, (int)WiFi.RSSI(),
            WiFi.localIP().toString().c_str(), (unsigned)gLedBright,
            (unsigned)ESP.getFreeHeap(), (unsigned long)blackPixels(),
            (int)gReadyPage, (unsigned long)(millis() / 1000),
            cCity, (unsigned)cfg.payday, cName, cfg.cdDate, cfg.lat, cfg.lon,
            cSsid, cFix, (int)cfg.imgOn, (int)cfg.infoOn, (unsigned)cfg.imgEvery,
-           (unsigned)cfg.pageMask,
+           (unsigned)cfg.pageMask, (int)gModeFlushing,
            (unsigned long long)gSdTotal, (unsigned long long)gSdUsed);
   web.send(200, "application/json", buf);
 }
@@ -1238,6 +1238,7 @@ static void handleFix()
 // 图像正在推的 53 秒里不硬中断（会花屏），只是把目标模式记下来，推完这轮自然切过去。
 static void handleCast()
 {
+  bool wasFrame = cfg.imgOn && !cfg.infoOn;
   bool changed = false;
   if (web.hasArg("mode")) {
     String m = web.arg("mode");
@@ -1274,6 +1275,8 @@ static void handleCast()
     skipWait = true;                     // 正在停留的那一页立刻让位
     gTurnSaveReq = true;
     dropPrefetch();
+    // 真换了模式才要一次整屏全刷；重发同一个 mode 不该平白闪 26 秒
+    if (wasFrame != (cfg.imgOn && !cfg.infoOn)) gModeFlush = true;
   }
   char b[96];
   snprintf(b, sizeof(b), "%s（信息 %s · 相框 %s）",
