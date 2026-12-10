@@ -73,6 +73,15 @@ input[type=range]{width:100%;margin-top:4px}
 .pgs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
 .pgs button{border:1px solid #d8d8d2;background:#fafaf7;border-radius:10px;padding:10px 6px;font-size:14px;color:#222}
 .pgs button.on{background:#1d1d1f;border-color:#1d1d1f;color:#fff}
+.modebar{display:flex;gap:8px;margin:2px 0 4px}
+.mb{flex:1;padding:13px 6px;border-radius:12px;border:1px solid #d8d8d2;background:#fafaf7;font-size:15px;color:#333;text-align:center;line-height:1.25}
+.mb span{display:block;font-size:11px;color:#9a9a94;margin-top:3px}
+.mb.on{background:#1d1d1f;border-color:#1d1d1f;color:#fff}
+.mb.on span{color:#b8b8b2}
+.picks{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px}
+.picks button{border:1px solid #d8d8d2;background:#fafaf7;border-radius:10px;padding:9px 4px;font-size:13px;color:#999}
+.picks button.on{background:#eef3ee;border-color:#9bb89b;color:#1d1d1f;font-weight:600}
+.off{opacity:.45;pointer-events:none}
 .net{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid #f0f0ec}
 .net:last-child{border:0}
 .bar{height:9px;border-radius:6px;background:#ececea;overflow:hidden}
@@ -93,6 +102,35 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
 .itb button{flex:1;padding:5px 4px!important;font-size:12px!important}
 </style></head><body>
 <h1>7.5″ 墨水屏 · 控制台</h1>
+
+<div class="card" id="modecard">
+ <h2>显示模式<span class="small" id="modest" style="float:right">读取中…</span></h2>
+ <div class="modebar">
+  <button class="mb on" id="mb-info" onclick="setMode('info')">信息轮播<span>六页信息自动翻</span></button>
+  <button class="mb" id="mb-frame" onclick="setMode('frame')">电子相框<span>一张照片定格</span></button>
+ </div>
+ <div id="opt-info">
+  <label>每页停留 <b id="turnv">180</b> 秒</label>
+  <input type="range" id="turn" min="30" max="900" step="10" value="180">
+  <label>参与轮播的页面（至少留一个）</label>
+  <div class="picks" id="picks"></div>
+ </div>
+ <div id="opt-frame" style="display:none">
+  <label>换图间隔</label>
+  <div style="display:flex;gap:8px;align-items:center">
+   <input type="number" id="iev" min="1" max="1440" step="1" style="flex:1" placeholder="10">
+   <span class="small" style="white-space:nowrap">分钟</span>
+   <button class="btn" onclick="setIev()">保存</button>
+  </div>
+  <div class="btnrow">
+   <button class="btn" onclick="tabTo('im')">去图库选 / 固定</button>
+   <button class="btn" onclick="act('/api/cast?mode=frame&next=1','正在换下一张（约 55 秒）')">立即换一张</button>
+  </div>
+  <div class="small" id="frlbl" style="margin-top:8px">—</div>
+  <div class="hint">相框模式下屏上一直停着这张图，到点才换；换模式点上面那两个大按钮，随时切。</div>
+ </div>
+</div>
+
 <div class="tabs" id="tabs">
  <button data-k="st" class="on" onclick="tabTo('st')">状态</button>
  <button data-k="wx" onclick="tabTo('wx')">天气</button>
@@ -149,10 +187,11 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
 </div>
 
 <div id="p-scr" style="display:none">
- <div class="card"><h2>轮播与页面</h2>
-  <label>翻页间隔 <span id="turnv"></span> 秒</label>
-  <input type="range" id="turn" min="30" max="900" step="10">
+ <div class="card"><h2>手动跳页</h2>
   <div class="pgs" id="pgs2"></div>
+  <div class="hint">点一下立刻推那一页；切到信息轮播时会从当前这页接着走。</div>
+ </div>
+ <div class="card"><h2>维护</h2>
   <div class="btnrow">
    <button class="btn" onclick="act('/api/refresh','重画当前页')">重画当前页</button>
    <button class="btn" onclick="act('/api/quote/clear','金句缓存已清')">清金句缓存</button>
@@ -211,14 +250,11 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
   <div class="small" id="ist" style="margin-bottom:8px">—</div>
   <div class="net" style="padding:0 0 10px">
    <div style="flex:1" class="small" id="fixlbl">当前：随机</div>
-   <label style="display:flex;align-items:center;gap:6px;margin:0;font-size:12px;color:#666">
-    <input type="checkbox" id="castck" onchange="iCast(this.checked)" style="width:auto;margin:0"> 参与轮播
-   </label>
    <button class="btn" onclick="iUnfix()">取消固定</button>
   </div>
   <div id="iwall" class="iwall"></div>
-  <div class="hint">点缩略图 = 现在推这一张上屏（约 53 秒）；☆ = 固定（下一轮起出这张，红框标记）；删 = 从卡上删掉。<br>
-   「参与轮播」不勾时，图片页不进轮播，只在上面点播；勾上就插在第六页之后跟着轮。</div>
+  <div class="hint">点缩略图 = 现在推这一张上屏（约 53 秒）；☆ = 固定（之后一直出这张，红框标记）；删 = 从卡上删掉。<br>
+   相框模式下不固定就是每轮随机挑一张。</div>
  </div>
 </div>
 
@@ -277,11 +313,13 @@ function poll(){
  }).catch(function(){q('#cards').innerHTML='<div class="kv"><i>连接</i><b>板子没响应</b></div>'});
 }
 function render(s){
+ var isFrame=(s.info===0);
  q('#cards').innerHTML=
+  card('显示模式',isFrame?'电子相框':'信息轮播')+
   card('当前页',PAGES[s.page]+'　'+(s.page+1)+'/'+PAGES.length)+
   card('网络',s.ssid+' · '+s.rssi+' dBm')+
   card('IP',s.ip)+
-  card('翻页间隔',s.turn+' 秒')+
+  card(isFrame?'换图间隔':'翻页间隔',isFrame?(Math.round(s.ieve/60)+' 分钟'):(s.turn+' 秒'))+
   card('已运行',fmtUp(s.up))+
   card('空闲内存',Math.round(s.free/1024)+' KB')+
   card('天气位置',s.city||'—')+
@@ -291,9 +329,18 @@ function render(s){
  q('#wifist').textContent='当前 SSID：'+s.ssid+'　信号 '+s.rssi+' dBm';
  var bs=document.querySelectorAll('.pgs button');
  for(var i=0;i<bs.length;i++)bs[i].className=(+bs[i].getAttribute('data-n')===s.page?'on':'');
+ // 顶部模式条 + 模式相关的控件
+ applyMode(isFrame?'frame':'info');
+ q('#modest').textContent=isFrame?('相框 · 每 '+Math.round(s.ieve/60)+' 分钟换一张')
+                                 :('轮播 · 每页 '+s.turn+' 秒');
+ if(s.pm!==undefined&&document.activeElement!==q('#picks')){
+  var pm=+s.pm||63;if(pm!==maskNow()&&q('#picks').childElementCount)paintMask(pm);
+ }
  var t=q('#turn'),b=q('#bright');
  if(document.activeElement!==t){t.value=s.turn;q('#turnv').textContent=s.turn;}
  if(document.activeElement!==b){b.value=s.bright;q('#brightv').textContent=s.bright;}
+ if(document.activeElement!==q('#iev')&&s.ieve)q('#iev').value=Math.max(1,Math.round(s.ieve/60));
+ q('#frlbl').textContent='正在显示：'+(s.fix?s.fix:'随机挑一张');
  if(document.activeElement!==q('#city'))q('#city').value=s.city||'';
  if(document.activeElement!==q('#pay'))q('#pay').value=s.pay||15;
  if(document.activeElement!==q('#cdn'))q('#cdn').value=s.cdn||'';
@@ -553,7 +600,6 @@ function imgLs(tryN){
   q('#istn').textContent=o.n+' 张';
   q('#ist').textContent='/img 共 '+o.n+' 张 · '+sz(o.used);
   q('#fixlbl').textContent=o.fix?('当前：固定 '+o.fix):'当前：随机';
-  q('#castck').checked=!!+o.cast;
   var h='';o.items.forEach(function(x,i){
    x._i=i;
    h+='<div class="it'+(o.fix===x.n?' fx':'')+'" id="it_'+i+'">'
@@ -593,12 +639,56 @@ function iShow(n){
  toast('正在推 '+n+'（约 53 秒）');
  fetch('/api/page?n=7&img='+encodeURIComponent(n)).then(function(){setTimeout(poll,600)}).catch(function(){toast('跳页失败')});
 }
-function iCast(on){
- fetch('/api/cast?on='+(on?1:0)).then(function(r){return r.text()}).then(function(t){toast(t)}).catch(function(){toast('设置失败')});
+// ---- 显示模式：两个大按钮，互斥，点了立刻切（固件那边 1 秒内响应）
+var MODE='info';
+function setMode(m){
+ if(m===MODE){return}
+ MODE=m;applyMode();
+ toast(m==='info'?'切到信息轮播…':'切到电子相框，正在出图（约 55 秒）');
+ fetch('/api/cast?mode='+m).then(function(r){return r.text()}).then(function(t){
+  setTimeout(poll,1200);
+ }).catch(function(){toast('切换失败');poll()});
+}
+function applyMode(s){
+ var m=s||MODE;MODE=m;
+ q('#mb-info').className='mb'+(m==='info'?' on':'');
+ q('#mb-frame').className='mb'+(m==='frame'?' on':'');
+ q('#opt-info').style.display=(m==='info'?'block':'none');
+ q('#opt-frame').style.display=(m==='frame'?'block':'none');
+}
+// 六页勾选：至少留一个，取消到零个时自动拒绝
+function buildPicks(){
+ var box=q('#picks');if(box.childElementCount)return;
+ for(var i=0;i<6;i++){
+  (function(i){
+   var b=document.createElement('button');b.setAttribute('data-i',i);b.textContent=PAGES[i];
+   b.onclick=function(){togglePick(i)};box.appendChild(b);
+  })(i);
+ }
+}
+function maskNow(){
+ var bs=q('#picks').children,m=0;
+ for(var i=0;i<bs.length;i++)if(bs[i].className==='on')m|=(1<<i);
+ return m;
+}
+function paintMask(m){
+ var bs=q('#picks').children;
+ for(var i=0;i<bs.length;i++)bs[i].className=((m>>i)&1)?'on':'';
+}
+function togglePick(i){
+ var m=maskNow()^(1<<i);
+ if(!m){toast('至少要留一页参与轮播');return}
+ paintMask(m);
+ fetch('/api/pages?mask='+m).then(function(r){return r.text()}).then(function(t){toast(t);setTimeout(poll,800)}).catch(function(){toast('保存失败')});
+}
+function setIev(){
+ var v=parseInt(q('#iev').value,10);
+ if(!v||v<1||v>1440){toast('间隔 1–1440 分钟');return}
+ act('/api/imgevery?sec='+(v*60),'换图间隔 '+v+' 分钟');
 }
 function iFix(n){
  fetch('/api/fix?name='+encodeURIComponent(n)).then(function(r){return r.text()}).then(function(t){
-  toast(t+(q('#castck').checked?'':'，点缩略图上屏'));imgLs()}).catch(function(){toast('固定失败')});
+  toast(t+(MODE==='frame'?'，下一张就是它':'，点缩略图上屏'));imgLs()}).catch(function(){toast('固定失败')});
 }
 function iUnfix(){
  fetch('/api/fix?name=0').then(function(r){return r.text()}).then(function(t){toast(t);imgLs()}).catch(function(){toast('取消失败')});
@@ -609,10 +699,10 @@ function iDel(n){
 }
 
 q('#turn').oninput=function(){q('#turnv').textContent=this.value};
-q('#turn').onchange=function(){act('/api/turn?sec='+this.value,'翻页间隔 '+this.value+' 秒')};
+q('#turn').onchange=function(){act('/api/turn?sec='+this.value,'每页停留 '+this.value+' 秒')};
 q('#bright').oninput=function(){q('#brightv').textContent=this.value};
 q('#bright').onchange=function(){act('/api/led?bright='+this.value,'亮度 '+this.value)};
-buildPages();poll();
+buildPages();buildPicks();paintMask(63);applyMode('info');poll();
 setInterval(poll,3000);
 setInterval(function(){if(tab==='st')shot()},10000);
 </script></body></html>)html";
@@ -743,18 +833,22 @@ static void handleState()
   jsonEsc(cfg.cdName, cName, sizeof(cName));
   jsonEsc(cfg.ssid, cSsid, sizeof(cSsid));
   jsonEsc(gImgForce, cFix, sizeof(cFix));
-  char buf[760];
+  int pv = gPageVis;                       // 报屏上真实的页，不报预渲染时被临时改过的 page
+  if (pv < 0 || pv >= PAGE_COUNT) pv = 0;
+  char buf[780];
   snprintf(buf, sizeof(buf),
            "{\"page\":%d,\"name\":\"%s\",\"turn\":%u,\"rssi\":%d,\"ip\":\"%s\","
            "\"bright\":%u,\"free\":%u,\"ink\":%lu,\"pre\":%d,\"up\":%lu,"
            "\"city\":\"%s\",\"pay\":%u,\"cdn\":\"%s\",\"cdd\":\"%s\",\"lat\":%.3f,\"lon\":%.3f,"
-           "\"ssid\":\"%s\",\"fix\":\"%s\",\"cast\":%d,\"sdt\":%llu,\"sdu\":%llu}",
-           page, PAGE_NAMES[page], (unsigned)cfg.turn, (int)WiFi.RSSI(),
+           "\"ssid\":\"%s\",\"fix\":\"%s\",\"cast\":%d,\"info\":%d,\"ieve\":%u,\"pm\":%u,\"sdt\":%llu,\"sdu\":%llu}",
+           pv, PAGE_NAMES[pv], (unsigned)cfg.turn, (int)WiFi.RSSI(),
            WiFi.localIP().toString().c_str(), (unsigned)gLedBright,
            (unsigned)ESP.getFreeHeap(), (unsigned long)blackPixels(),
            (int)gReadyPage, (unsigned long)(millis() / 1000),
            cCity, (unsigned)cfg.payday, cName, cfg.cdDate, cfg.lat, cfg.lon,
-           cSsid, cFix, (int)gImgCast, (unsigned long long)gSdTotal, (unsigned long long)gSdUsed);
+           cSsid, cFix, (int)cfg.imgOn, (int)cfg.infoOn, (unsigned)cfg.imgEvery,
+           (unsigned)cfg.pageMask,
+           (unsigned long long)gSdTotal, (unsigned long long)gSdUsed);
   web.send(200, "application/json", buf);
 }
 
@@ -1057,7 +1151,8 @@ static void webImgPrepare()
   String fix = String(gImgForce);                     // 当前固定显示的那张，空 = 随机
   fix.replace("\"", "_"); fix.replace("\\", "_");
   String o = "{\"n\":" + String(n) + ",\"used\":" + String((unsigned long long)sum) +
-             ",\"fix\":\"" + fix + "\",\"cast\":" + String(gImgCast ? 1 : 0) +
+             ",\"fix\":\"" + fix + "\",\"cast\":" + String(cfg.imgOn ? 1 : 0) +
+             ",\"every\":" + String((unsigned)cfg.imgEvery) +
              ",\"items\":[" + items + "]}";
   snprintf(gImgJson, sizeof(gImgJson), "%s", o.c_str());
   gImgReady = true;
@@ -1111,14 +1206,80 @@ static void handleFix()
   web.send(200, "text/plain; charset=utf-8", b);
 }
 
-// 图片页要不要进轮播：默认不进（一轮 6 页，插一张图就多等 53 s）
+// 显示模式：info = 信息轮播，frame = 电子相框。两者互斥，切了立刻生效。
+// 图像正在推的 53 秒里不硬中断（会花屏），只是把目标模式记下来，推完这轮自然切过去。
 static void handleCast()
 {
-  bool on = web.hasArg("on") ? (web.arg("on").toInt() != 0) : !gImgCast;
-  gImgCast = on;
-  dropPrefetch();                     // 轮播顺序变了，"下一页"的旧帧不能再顶上来
-  web.send(200, "text/plain; charset=utf-8",
-           on ? "图片页已加入轮播（第六页之后）" : "图片页改为点播，不参与轮播");
+  bool changed = false;
+  if (web.hasArg("mode")) {
+    String m = web.arg("mode");
+    bool frame;
+    if (m == "frame") frame = true;
+    else if (m == "info") frame = false;
+    else { web.send(400, "text/plain", "mode = info|frame"); return; }
+    cfg.infoOn = !frame;
+    cfg.imgOn  =  frame;
+    if (frame) {
+      gImgAt = 0;                        // 立刻出一张，别让人等满一个间隔
+      if (web.hasArg("next")) gImgForce[0] = 0;
+      page = PAGE_IMG;
+    } else {
+      page = firstPage();                // 回到第一张参与轮播的页
+      dropPrefetch();
+    }
+    changed = true;
+  } else {                               // 兼容旧参数（脚本里还在用 /api/cast?on=）
+    if (web.hasArg("info")) {
+      bool on = web.arg("info").toInt() != 0;
+      if (on) { cfg.infoOn = true; cfg.imgOn = false; page = firstPage(); }
+      changed = true;
+    }
+    if (web.hasArg("img") || web.hasArg("on")) {
+      String v = web.hasArg("img") ? web.arg("img") : web.arg("on");
+      bool on = v.toInt() != 0;
+      if (on) { cfg.imgOn = true; cfg.infoOn = false; gImgAt = 0; page = PAGE_IMG; }
+      changed = true;
+    }
+  }
+  if (changed) {
+    cfgPageModeFix();
+    skipWait = true;                     // 正在停留的那一页立刻让位
+    gTurnSaveReq = true;
+    dropPrefetch();
+  }
+  char b[96];
+  snprintf(b, sizeof(b), "%s（信息 %s · 相框 %s）",
+           cfg.imgOn ? "电子相框" : "信息轮播",
+           cfg.infoOn ? "开" : "关", cfg.imgOn ? "开" : "关");
+  web.send(200, "text/plain; charset=utf-8", b);
+}
+
+// 信息轮播参与页：mask 的 bit0..bit5 对应天气..热点，至少一位为 1
+static void handlePages()
+{
+  int m = web.hasArg("mask") ? web.arg("mask").toInt() : 0;
+  if (m <= 0 || (m & 0x3F) == 0) { web.send(400, "text/plain; charset=utf-8", "mask 至少留一页"); return; }
+  cfg.pageMask = (uint8_t)(m & 0x3F);
+  // 当前页要是刚被取消勾选，立刻挪到下一个还开着的页
+  if (!pageOn(page)) { page = firstPage(); skipWait = true; }
+  dropPrefetch();
+  gTurnSaveReq = true;
+  char b[80];
+  snprintf(b, sizeof(b), "参与 %d 页（%u）", __builtin_popcount(cfg.pageMask), (unsigned)cfg.pageMask);
+  web.send(200, "text/plain; charset=utf-8", b);
+}
+
+// 图片轮播间隔（秒）；换了间隔就从现在起重新计时
+static void handleImgEvery()
+{
+  int s = web.hasArg("sec") ? web.arg("sec").toInt() : 0;
+  if (s < 30 || s > 86400) { web.send(400, "text/plain", "sec must be 30..86400"); return; }
+  cfg.imgEvery = (uint16_t)s;
+  gImgAt = millis();
+  gTurnSaveReq = true;
+  char b[48];
+  snprintf(b, sizeof(b), "图片间隔 %d 秒", s);
+  web.send(200, "text/plain; charset=utf-8", b);
 }
 
 // ---------------------------------------------------------------- 缩略图墙
@@ -1458,6 +1619,8 @@ static void webBegin()
   web.on("/api/del", handleImgDel);
   web.on("/api/fix", handleFix);
   web.on("/api/cast", handleCast);
+  web.on("/api/pages", handlePages);
+  web.on("/api/imgevery", handleImgEvery);
   web.on("/api/thumb", handleThumb);
   web.on("/api/put", HTTP_POST, handlePutDone, handlePutData);
   web.on("/api/log/clear", handleLogClear);

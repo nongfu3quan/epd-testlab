@@ -35,6 +35,9 @@ static uint32_t lastWx = 0;
 static bool wxFresh = false;        // 本次开机是否联网抓到过（false = 屏上是卡上快照）
 static uint32_t wxFailAt = 0;
 static int page = 0;
+// 屏上此刻真正是哪一页。page 在预渲染时会被临时改成下一页（整页画进 planeAlt 用），
+// 网页读 page 会看到几秒钟的假页号，所以对外只报这个。
+static volatile int gPageVis = 0;
 static bool skipWait = false;
 static void dropPrefetch();          // 定义在后面（预渲染那一节），串口/网页都要能作废旧帧
 
@@ -253,16 +256,95 @@ static const uint32_t PRE_TTL = 900000; // 预渲染帧最多用 15 分钟
 
 static inline void dropPrefetch() { gReadyPage = -1; }
 
-// 轮播顺序：0..5 六页信息固定，图片页只在 gImgCast 打开时才插在最后。
-// 返回 0 表示这一轮走完了，调用方做一次三色全刷把累积的鬼影擦掉。
-static int pageAfter(int p)
+// 信息轮播只走 0..5 六页；图片页不在这条序列里（它是另一个模式）。
+// 哪几页参与由 cfg.pageMask 决定：网页上取消勾选的页直接跳过。
+static inline bool pageOn(int i)
 {
-  if (p == 5) return gImgCast ? PAGE_IMG : 0;
-  if (p == PAGE_IMG || p >= PAGE_COUNT) return 0;
-  return p + 1;
+  return (i >= 0 && i < PAGE_IMG) && ((cfg.pageMask >> i) & 1);
+}
+
+static int firstPage()
+{
+  for (int i = 0; i < PAGE_IMG; i++) if (pageOn(i)) return i;
+  return 0;                              // pageMask 已被兜底成非 0，走不到这里
+}
+
+// p 之后的下一个启用页；走完一圈回到最前面时 *wrap = true（调用方做一次三色全刷）
+// 只有一个页启用时原地不动、也不触发全刷，免得一个人在那闪屏 26 秒
+static int pageNext(int p, bool* wrap)
+{
+  for (int k = 1; k <= PAGE_IMG; k++) {
+    int q = (p + k) % PAGE_IMG;
+    if (!pageOn(q)) continue;
+    if (wrap) *wrap = (q != p) && (q <= p);
+    return q;
+  }
+  if (wrap) *wrap = false;
+  return (p >= 0 && p < PAGE_IMG) ? p : 0;
+}
+
+static int pageAfter(int p) { bool w; return pageNext(p, &w); }
+
+// ---------------------------------------------------------------- 图片轮播（独立节拍）
+// 信息页按 cfg.turn 走自己的页码，图片按 cfg.imgEvery 到点插一张。
+// 两套计时互不影响：插完图回到被打断的那一页继续停，页码不动。
+static uint32_t gImgAt = 0;              // 上一次出图（或开机）的时刻
+static const uint32_t IMG_HOLD = 15000;  // 图推完后停多久再回信息页
+
+static bool imgDue()
+{
+  if (!cfg.imgOn || cfg.imgEvery < 1) return false;
+  return (int32_t)(millis() - gImgAt) >= (int32_t)((uint32_t)cfg.imgEvery * 1000UL);
+}
+
+// 出一张图（清场 26 s + 24 遍 26 s）；失败就出提示页。返回耗时
+static uint32_t showImageOnce()
+{
+  gLedPaused = true;                     // 推图期间灯不动
+  uint32_t t0 = millis();
+  bool ok = imgPageShow();
+  if (!ok) imgFallbackPage();
+  uint32_t dt = millis() - t0;
+  gLedPaused = false;
+  gPageVis = PAGE_IMG;                   // 屏上就是这张图了
+  Serial.printf("page=image ok=%d total=%lums ink=%lu\n",
+                (int)ok, (unsigned long)dt, (unsigned long)blackPixels());
+  sdLogPage("image", dt, blackPixels());
+  gImgAt = millis();                     // 下一次插图的计时从这里起
+  beat();
+  return dt;
 }
 
 #include "web75.h"   // 网页控制台（放在 page / gReadyPage 之后，才能看到它们）
+
+// 图推完之后停一会儿让人看，期间网页跳页立刻响应（要在 web75.h 之后，用到 webApplyPending）
+// 只在「信息轮播里插一张图」那条路径上用；电子相框模式走 frameHold()，图是一直留在屏上的。
+static bool holdImage()
+{
+  for (uint32_t i = 0; i < IMG_HOLD / 100; i++) {
+    delay(100);
+    beat();
+    pollSerial();
+    webApplyPending();
+    webShotTake();
+    if (skipWait) { skipWait = false; return true; }   // 跳页请求在这里消费掉，别留给下一页
+    if (cfg.infoOn && !cfg.imgOn) return true;         // 期间切回信息模式：立刻走
+  }
+  return false;
+}
+
+// 电子相框：屏上就停这张图（墨水屏不掉电），等到下次该换图 / 网页要求换 / 切模式才走
+static void frameHold()
+{
+  while (cfg.imgOn && !cfg.infoOn && !imgDue()) {
+    delay(100);
+    beat();
+    pollSerial();
+    webApplyPending();
+    webShotTake();
+    if (skipWait) { skipWait = false; return; }
+  }
+}
 
 static uint32_t inkOf(const uint8_t* p)
 {
@@ -288,7 +370,6 @@ static void prefetchPage(Env& src)
   Env e = src;
   int saved = page;
   int nxt = pageAfter(saved);
-  if (nxt == PAGE_IMG) { gReadyPage = -1; return; }   // 图片页要自己清场并 24 遍推屏，没法预渲染
   uint32_t t0 = millis();
   page = nxt;
   enterPage(e);                                  // 网络（天气 / 六格 / 新闻）在这一步先花掉
@@ -430,52 +511,75 @@ static void appLoop()
   e.news = news; e.newsN = newsN; e.newsSrc = newsSrc;
   e.quote = quote; e.quoteSrc = quoteSrc;
 
-  const bool isImg = (page == PAGE_IMG);            // 最后一页：SD 图片，24 档
-  bool pre = isImg ? false : usePrefetched();        // 有现成的就只拷平面，联网和排版都省了
-
-  uint32_t tDraw = 0, tPush = 0;
-  if (isImg) {
-    // 图片页整条链路自己来：三色全刷清场 26 s，然后由浅往深 24 遍，不用 planeBW
-    gLedPaused = true;
-    uint32_t tImg = millis();
-    if (!imgPageShow()) imgFallbackPage();           // /img 里没图就出提示页（普通黑白刷）
-    tDraw = millis() - tImg;
-    gLedPaused = false;
-    Serial.printf("page=image total=%lums ink=%lu\n", (unsigned long)tDraw, (unsigned long)blackPixels());
-    sdLogPage("image", tDraw, blackPixels());
-    beat();
-  } else {
-    if (!pre) {
-      uint32_t tNet = millis();
-      enterPage(e);
-      e.newsN = newsN;
-      e.newsSrc = newsSrc;
-      e.quote = quote; e.quoteSrc = quoteSrc;
-      Serial.printf("page=%s net=%lums\n", PAGE_NAMES[page], (unsigned long)(millis() - tNet));
-      wipeWhite();
+  // ---------------------------------------------------------------- 模式一：电子相框
+  // 屏上一直是一张照片：出图 → 定格 → 到点换下一张，全程不回信息页。
+  if (cfg.imgOn && !cfg.infoOn) {
+    if (page == PAGE_IMG || imgDue()) {
+      showImageOnce();
+      ledPulseWhite(120);
+      beat();
+      webShotTake();
+      // 推图的 53 s 里可能已经被切到信息模式：那就别再把 page 指回图片页，
+      // 否则下面「网页点播」那段会把同一张图再推一遍（白等 53 s）。
+      if (cfg.imgOn && !cfg.infoOn) {
+        page = PAGE_IMG;                     // 停在图片页上：快照接口给 400x240 的灰图预览
+        frameHold();
+      }
+    } else {
+      page = PAGE_IMG;
+      frameHold();
     }
-
-    uint32_t tDraw0 = millis();
-    gLedPaused = true;                     // 排版读字 / 写卡 / 推屏期间灯不动，别让 RMT 打断 SPI
-    if (!pre) drawPage(e);
-    tDraw = millis() - tDraw0;
-    quoteCacheFlush();                     // 金句缓存等画完再落盘，免得写卡打断字形读
-    uint32_t t0 = millis();
-    Serial.printf("pre-push ink=%lu\n", (unsigned long)blackPixels());
-    panelShowBW();
-    Serial.printf("post-push ink=%lu\n", (unsigned long)blackPixels());
-    tPush = millis() - t0;
-    static uint32_t lastSd = 0, lastGl = 0;
-    Serial.printf("page=%s draw=%lums push=%lums ink=%lu pre=%d t=%lus sdread=+%lu glyph=+%lu\n", PAGE_NAMES[page],
-                  (unsigned long)tDraw, (unsigned long)tPush, (unsigned long)blackPixels(),
-                  (int)pre, (unsigned long)(millis() / 1000),
-                  (unsigned long)(gFtSdReads - lastSd), (unsigned long)(gFtGlyphLoads - lastGl));
-    lastSd = gFtSdReads;
-    lastGl = gFtGlyphLoads;
-    sdLogPage(PAGE_NAMES[page], tPush, blackPixels());
-    beat();
-    gLedPaused = false;
+    return;
   }
+
+  // ---------------------------------------------------------------- 模式二：信息轮播
+  // resolveMode 保证两个开关不会同时开，所以这里只会是 infoOn = true。
+  // （手改 /config.json 想插播的话，cfgPageModeFix 会把它归一到信息轮播。）
+
+  // 网页点播（/api/page?n=7）：出这一张，然后从第一页继续轮播
+  if (page == PAGE_IMG) {
+    showImageOnce();
+    ledPulseWhite(120);
+    beat();
+    page = firstPage();
+    dropPrefetch();
+    if (holdImage()) return;
+  }
+
+  bool pre = usePrefetched();                // 有现成的就只拷平面，联网和排版都省了
+  uint32_t tDraw = 0, tPush = 0;
+  if (!pre) {
+    uint32_t tNet = millis();
+    enterPage(e);
+    e.newsN = newsN;
+    e.newsSrc = newsSrc;
+    e.quote = quote; e.quoteSrc = quoteSrc;
+    Serial.printf("page=%s net=%lums\n", PAGE_NAMES[page], (unsigned long)(millis() - tNet));
+    wipeWhite();
+  }
+
+  uint32_t tDraw0 = millis();
+  gLedPaused = true;                     // 排版读字 / 写卡 / 推屏期间灯不动，别让 RMT 打断 SPI
+  if (!pre) drawPage(e);
+  tDraw = millis() - tDraw0;
+  quoteCacheFlush();                     // 金句缓存等画完再落盘，免得写卡打断字形读
+  uint32_t t0 = millis();
+  Serial.printf("pre-push ink=%lu\n", (unsigned long)blackPixels());
+  panelShowBW();
+  gPageVis = page;                       // 这一页真的上屏了
+  Serial.printf("post-push ink=%lu\n", (unsigned long)blackPixels());
+  tPush = millis() - t0;
+  static uint32_t lastSd = 0, lastGl = 0;
+  Serial.printf("page=%s draw=%lums push=%lums ink=%lu pre=%d t=%lus sdread=+%lu glyph=+%lu\n", PAGE_NAMES[page],
+                (unsigned long)tDraw, (unsigned long)tPush, (unsigned long)blackPixels(),
+                (int)pre, (unsigned long)(millis() / 1000),
+                (unsigned long)(gFtSdReads - lastSd), (unsigned long)(gFtGlyphLoads - lastGl));
+  lastSd = gFtSdReads;
+  lastGl = gFtGlyphLoads;
+  sdLogPage(PAGE_NAMES[page], tPush, blackPixels());
+  beat();
+  gLedPaused = false;
+
   ledPulseWhite(120);                   // 白闪一下表示这一页推完了
   beat();
   webShotTake();                        // 网页要快照就趁现在（平面已推完，稳定）
@@ -515,13 +619,11 @@ static void appLoop()
     if (skipWait) { skipWait = false; jumped = true; break; }
     if (WiFi.status() != WL_CONNECTED && !WiFi.isConnected()) wifiJoin(5);
     {                                            // 分钟一变就刷，对齐整分钟（原来 60 s 盲刷会落后近一分钟）
-      if (!isImg) {                              // 图片页没有时钟窗，局部刷新会把图戳个洞
-        time_t tt = time(nullptr);
-        struct tm now;
-        localtime_r(&tt, &now);
-        int mm = now.tm_hour * 60 + now.tm_min;
-        if (mm != gClockMin) { clockTick(now); beat(); }
-      }
+      time_t tt = time(nullptr);
+      struct tm now;
+      localtime_r(&tt, &now);
+      int mm = now.tm_hour * 60 + now.tm_min;
+      if (mm != gClockMin) { clockTick(now); beat(); }
     }
     int remain = secs - s - 1;                 // 这一秒过完还剩几秒
     if (!preDone && remain <= PRE_LEAD) {      // 到点：把下一页整张画进 planeAlt
@@ -530,18 +632,16 @@ static void appLoop()
       beat();
     }
   }
-  if (!jumped && !preDone) prefetchPage(e);    // turn 比 60 s 还短时的兜底
+  if (!jumped && !preDone) prefetchPage(e);   // turn 比 60 s 还短时的兜底
 
   if (!jumped) {                 // a jump already selected the page to show next
-    int nx = pageAfter(page);
-    if (nx == 0) {
-      page = 0;
-      // round end: one tri-colour white flush to erase the accumulated ghosting
+    bool wrap = false;
+    int nx = pageNext(page, &wrap);
+    page = nx;                   // 不用 page++ 再兜底，避免页号越界
+    if (wrap) {                  // 一圈走完：一次三色全刷把累积的鬼影擦掉
       canvasClear(CW);
       panelShowColor();
       beat();
-    } else {
-      page = nx;                 // 不用 page++ 再兜底，避免 page==6 时被网页读到越界
     }
   }
   beat();
