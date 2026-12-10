@@ -47,9 +47,9 @@ static const char WEB_HTML[] PROGMEM = R"html(<!doctype html><html lang="zh"><he
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>墨水屏控制</title><style>
 *{box-sizing:border-box}
-body{font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans SC",sans-serif;margin:0;padding:14px 14px 34px;background:#f3f3f0;color:#1d1d1f}
-h1{font-size:18px;margin:0 0 12px}
-.tabs{display:flex;flex-wrap:wrap;gap:6px;overflow:visible;padding-bottom:4px;margin-bottom:12px}
+body{font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans SC",sans-serif;margin:0 auto;padding:14px 14px 34px;max-width:1140px;background:#f3f3f0;color:#1d1d1f}
+h1{font-size:18px;margin:0 0 10px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;position:sticky;top:0;z-index:30;background:rgba(243,243,240,.97);padding:8px 0 6px;margin:-2px 0 10px}
 .tabs button{flex:0 0 auto;border:1px solid #dcdcd6;background:#fff;border-radius:999px;padding:7px 14px;font-size:14px;color:#444}
 .tabs button.on{background:#1d1d1f;border-color:#1d1d1f;color:#fff}
 .card{background:#fff;border-radius:14px;padding:14px;margin-bottom:12px;box-shadow:0 1px 2px rgba(0,0,0,.06)}
@@ -58,7 +58,30 @@ h1{font-size:18px;margin:0 0 12px}
 .kv{background:#f7f7f5;border-radius:10px;padding:8px 10px;min-width:0}
 .kv i{display:block;font-size:12px;color:#8a8a85;font-style:normal;margin-bottom:2px}
 .kv b{font-size:14px;font-weight:600;word-break:break-all}
-#shot{width:100%;display:block;border:1px solid #e2e2dd;border-radius:10px;background:#fff}
+/* 预览缩到 340 宽，点一下放大到全屏 */
+#shot{display:block;width:100%;max-width:300px;margin:0 auto;border:1px solid #e2e2dd;border-radius:10px;background:#fff;cursor:zoom-in}
+#shotcard{display:flex;flex-direction:column}
+#zoom{position:fixed;inset:0;background:rgba(12,12,14,.94);z-index:99;display:none;align-items:center;justify-content:center;padding:10px;cursor:zoom-out}
+#zoom img{max-width:100%;max-height:100%;border-radius:8px}
+/* 状态页：桌面把预览和状态并排，手机单列 */
+.top{display:grid;grid-template-columns:1fr;gap:12px;align-items:start;margin-bottom:12px}
+.top>.card{margin-bottom:0}
+@media(min-width:940px){.top{grid-template-columns:330px 1fr}}
+/* 宽屏：模式卡改成「左按钮竖排 / 右参数」，别让两个按钮拉成一整行 */
+@media(min-width:940px){
+ #modecard{display:grid;grid-template-columns:290px 1fr;column-gap:24px;align-items:start}
+ #modecard>h2{grid-column:1/-1}
+ #modecard .modebar{flex-direction:column;margin-top:0}
+ #modecard #opt-info,#modecard #opt-frame{grid-column:2;grid-row:2}
+ #modecard .picks{grid-template-columns:repeat(6,1fr)}
+ #modecard .picks button{padding:8px 2px;font-size:13px}
+}
+details.fold{background:#fff;border-radius:14px;padding:0 14px;margin-bottom:12px;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+details.fold>summary{list-style:none;cursor:pointer;padding:15px 0;font-size:15px;font-weight:600;color:#333;display:flex;justify-content:space-between;align-items:center}
+details.fold>summary::-webkit-details-marker{display:none}
+details.fold>summary:after{content:'＋';color:#9a9a94;font-weight:400}
+details.fold[open]>summary:after{content:'－'}
+details.fold>.foldbody{padding-bottom:14px}
 .btnrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 button{font-family:inherit}
 .btn{border:1px solid #d8d8d2;background:#fafaf7;border-radius:10px;padding:9px 12px;font-size:14px;color:#222}
@@ -142,20 +165,26 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
 </div>
 
 <div id="p-st">
- <div class="card"><h2>设备状态</h2><div class="grid" id="cards"></div></div>
- <div class="card"><h2>屏幕实时预览<span class="small" style="float:right">10 秒自动刷新</span></h2>
-  <img id="shot" src="/api/shot?t=0" alt="屏幕快照">
-  <div class="pgs" id="pgs"></div>
+ <div class="top">
+  <div class="card" id="shotcard"><h2>屏幕实时预览<span class="small" style="float:right">10 秒刷新</span></h2>
+   <img id="shot" src="/api/shot?t=0" alt="屏幕快照">
+   <div class="hint" style="text-align:center;margin-top:6px">点图片放大</div>
+   <div class="pgs" id="pgs"></div>
+  </div>
+  <div class="card"><h2>设备状态</h2><div class="grid" id="cards"></div></div>
  </div>
- <div class="card"><h2>WiFi 配网</h2>
-  <div class="small" id="wifist">—</div>
-  <div class="btnrow"><button class="btn" onclick="scan()">扫描附近 WiFi</button></div>
-  <div id="nets"></div>
-  <label>SSID</label><input type="text" id="ssid" placeholder="WiFi 名称">
-  <label>密码</label><input type="password" id="pw" placeholder="开放网络留空">
-  <div class="btnrow"><button class="btn primary" onclick="wifi()">保存并重启连接</button></div>
-  <div class="hint">只支持 2.4G。保存后板子会重启；新配置连不上的话，只能拔卡改 /config.json（串口不受影响）。</div>
- </div>
+ <details class="fold">
+  <summary>WiFi 配网</summary>
+  <div class="foldbody">
+   <div class="small" id="wifist">—</div>
+   <div class="btnrow"><button class="btn" onclick="scan()">扫描附近 WiFi</button></div>
+   <div id="nets"></div>
+   <label>SSID</label><input type="text" id="ssid" placeholder="WiFi 名称">
+   <label>密码</label><input type="password" id="pw" placeholder="开放网络留空">
+   <div class="btnrow"><button class="btn primary" onclick="wifi()">保存并重启连接</button></div>
+   <div class="hint">只支持 2.4G。保存后板子会重启；新配置连不上的话，只能拔卡改 /config.json（串口不受影响）。</div>
+  </div>
+ </details>
 </div>
 
 <div id="p-wx" style="display:none">
@@ -187,10 +216,6 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
 </div>
 
 <div id="p-scr" style="display:none">
- <div class="card"><h2>手动跳页</h2>
-  <div class="pgs" id="pgs2"></div>
-  <div class="hint">点一下立刻推那一页；切到信息轮播时会从当前这页接着走。</div>
- </div>
  <div class="card"><h2>维护</h2>
   <div class="btnrow">
    <button class="btn" onclick="act('/api/refresh','重画当前页')">重画当前页</button>
@@ -199,6 +224,7 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
    <button class="btn" onclick="act('/api/market?live=0','行情回到缓存')">行情缓存</button>
    <button class="btn" onclick="shot()">立即抓帧</button>
   </div>
+  <div class="hint">跳页按钮在「状态」页预览图下面；轮播节奏和模式在页面最上面的模式条。</div>
  </div>
 </div>
 
@@ -278,6 +304,7 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
 </div>
 
 <div id="msg"></div>
+<div id="zoom" onclick="this.style.display='none'"><img id="zimg" alt="屏幕快照"></div>
 <script>
 var PAGES=['天气','日历','行情','倒计时','金句','热点','图片'];
 var COLORS=[['255,0,0','红'],['0,255,0','绿'],['0,0,255','蓝'],['255,120,0','橙'],['150,0,255','紫'],['255,255,255','白']];
@@ -293,12 +320,12 @@ function tabTo(k){
  if(k==='fs')fsLoad();
  if(k==='im')imgLs();
 }
-function shot(){q('#shot').src='/api/shot?t='+Date.now()}
+function shot(){var s=q('#shot'),u='/api/shot?t='+Date.now();s.src=u;q('#zimg').src=u;}
 function card(k,v){return '<div class="kv"><i>'+k+'</i><b>'+v+'</b></div>'}
 function fmtUp(s){var h=Math.floor(s/3600),m=Math.floor(s%3600/60);return (h?h+' 小时 ':'')+m+' 分 '+(s%60)+' 秒'}
 function gb(b){return (b/1073741824).toFixed(1)+' GB'}
 function buildPages(){
- ['pgs','pgs2'].forEach(function(id){
+ ['pgs'].forEach(function(id){
   var box=q('#'+id);if(box.childElementCount)return;
   PAGES.forEach(function(n,i){var b=document.createElement('button');b.setAttribute('data-n',i);b.textContent=n;
    b.onclick=function(){act('/api/page?n='+(i+1),'跳到 '+n)};box.appendChild(b)});
@@ -698,6 +725,7 @@ function iDel(n){
  fetch('/api/del?name='+encodeURIComponent(n)).then(function(r){return r.text()}).then(function(t){toast(t);imgLs()}).catch(function(){toast('删除失败')});
 }
 
+q('#shot').onclick=function(){q('#zimg').src=this.src;q('#zoom').style.display='flex'};
 q('#turn').oninput=function(){q('#turnv').textContent=this.value};
 q('#turn').onchange=function(){act('/api/turn?sec='+this.value,'每页停留 '+this.value+' 秒')};
 q('#bright').oninput=function(){q('#brightv').textContent=this.value};
