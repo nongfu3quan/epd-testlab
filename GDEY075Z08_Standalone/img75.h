@@ -8,6 +8,7 @@
 #include <SD.h>
 #include "gfx75.h"
 #include "panel75.h"
+#include "imgcodec.h"
 
 #define IMG_DIR "/img"
 #define IMG_W SCR_W
@@ -25,12 +26,9 @@ static const float IMG_REF[25] = {0.209f, 0.241f, 0.271f, 0.303f, 0.343f, 0.370f
 static uint8_t* gImgLv  = nullptr;   // 384000 字节：每像素的级号 0..24
 static uint8_t* gImgAcc = nullptr;   // 48000 字节：已下墨位图（new 平面用）
 static uint8_t* gImgNew = nullptr;   // 48000 字节：本遍 new 平面
-static uint8_t  gImgMap[256];        // 8 位灰度 → 级号
 static String   gImgLast;            // 上一轮出过哪张，避免连着重复
-// 调试用：/api/page?n=7&img=xxx.bmp 强制出指定那张，空/0 取消
-char gImgForce[32] = {0};
-// 图片轮播的开关和间隔在 cfg（config75.h）：cfg.imgOn / cfg.imgEvery。
-// 信息轮播和图片轮播是两套独立节拍，图片到点插一张，插完回信息页继续。
+// 固定哪张是配置项（cfg.imgFix，落盘），这里不再存一份内存副本：
+// 原来 gImgForce 和它说的是同一件事，重启后内存那份就丢，网页还显示“已固定”。
 
 // ---------------------------------------------------------------- 内存
 static bool imgAlloc()
@@ -128,24 +126,17 @@ static bool imgLoad(const String& path)
 
   uint8_t hdr[54];
   if (f.read(hdr, 54) != 54) { f.close(); return false; }
-  if (hdr[0] != 'B' || hdr[1] != 'M') { Serial.println("img: not BMP"); f.close(); return false; }
-
-  uint32_t off = (uint32_t)hdr[10] | ((uint32_t)hdr[11] << 8) | ((uint32_t)hdr[12] << 16) | ((uint32_t)hdr[13] << 24);
-  int32_t  w   = (int32_t)((uint32_t)hdr[18] | ((uint32_t)hdr[19] << 8) | ((uint32_t)hdr[20] << 16) | ((uint32_t)hdr[21] << 24));
-  int32_t  h   = (int32_t)((uint32_t)hdr[22] | ((uint32_t)hdr[23] << 8) | ((uint32_t)hdr[24] << 16) | ((uint32_t)hdr[25] << 24));
-  uint16_t bpp = (uint16_t)(hdr[28] | (hdr[29] << 8));
-  uint32_t comp = (uint32_t)hdr[30];
-
-  if (w != IMG_W || (h != IMG_H && h != -IMG_H) || comp != 0 || (bpp != 8 && bpp != 24)) {
+  BmpInfo bi = bmpParse(hdr);
+  if (!bi.ok || bi.w != IMG_W || (bi.h != IMG_H && bi.h != -IMG_H)) {
     Serial.printf("img: unsupported %ldx%ld bpp=%u comp=%lu (need 800x480 8/24bit)\n",
-                  (long)w, (long)h, (unsigned)bpp, (unsigned long)comp);
+                  (long)bi.w, (long)bi.h, (unsigned)bi.bpp, (unsigned long)bi.comp);
     f.close();
     return false;
   }
-
-  size_t rowB = (size_t)w * (bpp / 8);
-  size_t pad = (4 - (rowB & 3)) & 3;          // 800*1 和 800*3 都已经是 4 的倍数
-  f.seek(off);
+  const int32_t h = bi.h;
+  const uint16_t bpp = bi.bpp;
+  const uint32_t rowB = bi.rowB, pad = bi.pad;
+  f.seek(bi.off);
 
   uint32_t hist[256] = {0};
   for (int i = 0; i < IMG_H; i++) {
@@ -156,46 +147,22 @@ static bool imgLoad(const String& path)
     } else {
       static uint8_t tri[IMG_W * 3];
       if (f.read(tri, rowB) != (int)rowB) { f.close(); return false; }
-      for (int x = 0; x < IMG_W; x++) {
-        uint8_t b = tri[x * 3], g = tri[x * 3 + 1], r = tri[x * 3 + 2];
-        out[x] = (uint8_t)(((uint32_t)r * 30 + (uint32_t)g * 59 + (uint32_t)b * 11) / 100);
-      }
+      for (int x = 0; x < IMG_W; x++)
+        out[x] = bmpLuma(tri[x * 3], tri[x * 3 + 1], tri[x * 3 + 2]);
     }
     if (pad) f.seek(f.position() + pad);
     for (int x = 0; x < IMG_W; x++) hist[out[x]]++;
   }
   f.close();
 
-  // 和 PC 端（match_shot.py / 老推图脚本）一字不差：2% 分位当黑点、99% 分位当白点，双端拉伸。
-  uint64_t lo8 = 0, hi8 = 255;
-  {
-    uint64_t tot = (uint64_t)IMG_W * IMG_H;
-    uint64_t c2 = tot * 2 / 100, c99 = tot * 99 / 100;
-    uint64_t acc = 0; bool gotLo = false;
-    for (int v = 0; v < 256; v++) {
-      acc += hist[v];
-      if (!gotLo && acc >= c2) { lo8 = v; gotLo = true; }
-      if (acc >= c99) { hi8 = v; break; }
-    }
-    if (hi8 <= lo8) { lo8 = 0; hi8 = 255; }
-  }
-
-  float cuts[24];
-  for (int i = 0; i < 24; i++) cuts[i] = (IMG_REF[i] + IMG_REF[i + 1]) * 0.5f;
-
-  for (int v = 0; v < 256; v++) {
-    float L = ((float)v - (float)lo8) / ((float)hi8 - (float)lo8);
-    if (L < 0) L = 0;
-    if (L > 1) L = 1;
-    int lvl = 0;
-    for (int i = 0; i < 24; i++) if (L >= cuts[i]) lvl = i + 1;
-    gImgMap[v] = (uint8_t)lvl;           // 24 = 纸白，不驱动
-  }
+  // 和 PC 端（match_shot.py / 老推图脚本）一字不差：2% 分位当黑点、99% 分位当白点，双端拉伸
+  uint8_t map[256];
+  bmpLevelLut(hist, (uint32_t)IMG_W * IMG_H, IMG_REF, map);
 
   uint32_t nz[25] = {0};
-  for (size_t i = 0; i < (size_t)IMG_W * IMG_H; i++) gImgLv[i] = gImgMap[gImgLv[i]];
+  for (size_t i = 0; i < (size_t)IMG_W * IMG_H; i++) gImgLv[i] = map[gImgLv[i]];
   for (size_t i = 0; i < (size_t)IMG_W * IMG_H; i++) nz[gImgLv[i]]++;
-  Serial.printf("img: stretch %llu..%llu  lv hist", (unsigned long long)lo8, (unsigned long long)hi8);
+  Serial.printf("img: lv hist");
   for (int i = 0; i < 25; i++) Serial.printf(" %lu", (unsigned long)nz[i]);
   Serial.println();
   return true;
@@ -225,10 +192,10 @@ bool imgPageShow()
   if (!imgAlloc()) return false;
   String nm;
   bool forced = false;
-  if (gImgForce[0]) {
-    String f = String(gImgForce);
+  if (cfg.imgFix[0]) {
+    String f = String(cfg.imgFix);
     if (SD.exists(String(IMG_DIR) + "/" + f)) { nm = f; forced = true; }
-    else { Serial.printf("img: force %s 不存在，回退随机\n", gImgForce); gImgForce[0] = 0; }
+    else { Serial.printf("img: fix %s 不存在，回退随机\n", cfg.imgFix); cfg.imgFix[0] = 0; }
   }
   if (!nm.length()) nm = imgPick();
   if (!nm.length()) {
@@ -309,7 +276,7 @@ bool imgPageShow()
 void imgFallbackPage()
 {
   canvasClear(CW);
-  drawText(400, 190, "SD /img  no BMP", F34, CB, 1);
+  drawText(400, 190, "SD /img  no BMP", F30, CB, 1);
   drawText(400, 250, "800x480  8/24bit", F22, CB, 1);
   panelShowBW();
 }

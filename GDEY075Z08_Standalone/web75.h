@@ -26,6 +26,8 @@ static uint8_t gPayBuf = 15;
 static volatile bool gWifiSaveReq = false;
 // 轮播间隔：只改内存立刻生效，落盘交给 appTask（Web 线程不碰 SD），重启后不丢
 static volatile bool gTurnSaveReq = false;
+// 其它配置改动（城市 / 倒计时 / 固定哪张图）：只置这一个位，落盘统一在 appTask 里做
+static volatile bool gCfgSaveReq = false;
 
 // 存储面板：目录扫描同样只能在 appTask 里做，结果放这块缓冲区
 static volatile bool gFsReq = false, gFsReady = false, gLogClearReq = false;
@@ -421,7 +423,7 @@ function poll(){
 function render(s){
  // 别处（或刷新页面之前）发起的全刷，也照样在顶上显示进度
  if(s.fl&&!SLOW.label)slowStart(27,'整屏全刷');
- var isFrame=(Date.now()-MODEPEND<6000)?(MODE==='frame'):(s.info===0);
+ var isFrame=(Date.now()-MODEPEND<6000)?(MODE==='frame'):(s.mode===1);
  q('#cards').innerHTML=
   card('显示模式',(isFrame?'电子相框':'信息轮播')+(s.fl?'　· 整屏全刷中':''))+
   card('当前页',(s.page===6?'照片（相框模式）':PAGES[s.page]+'　'+(s.page+1)+'/'+PAGES.length))+
@@ -510,11 +512,18 @@ function logClear(){
  fetch('/api/log/clear').then(function(r){return r.text()}).then(function(x){toast(x);setTimeout(fsLoad,1200)}).catch(function(e){toast('失败 '+e)});
 }
 // ---- 图片上传：网页里裁切 + 灰度 + 打包 8 位 BMP（设备只收成品）
-var REF=[0.209,0.241,0.271,0.303,0.343,0.370,0.404,0.425,0.466,0.504,0.541,0.564,0.586,0.609,0.626,0.643,0.718,0.740,0.762,0.800,0.834,0.873,0.921,0.952,1.000];
+// 24 档反射率表现在由设备下发（/api/ref）：以前这里硬编码了一份，改档位就得改两处，
+// 一处漏了预览就和屏上不一样。取不到表就不让上传，宁可不传也不传错。
+var REF=null;
+function refLoad(){
+ fetch('/api/ref').then(function(r){return r.json()}).then(function(o){
+  if(o&&o.ref&&o.ref.length===25)REF=o.ref;}).catch(function(){});
+}
 var IMGS=[],iBusy=false;
 function pad2(n){return n<10?'0'+n:''+n}
 function slug(s){var r=s.replace(/\.[^.]+$/,'').replace(/[^A-Za-z0-9_-]/g,'').substring(0,20);return r||'img'}
 function iLut(lo,hi){
+ if(!REF)return null;
  var cut=[],i,lut=new Uint8Array(256);
  for(i=0;i<24;i++)cut.push((REF[i]+REF[i+1])/2);
  for(var v=0;v<256;v++){var L=(v-lo)/Math.max(1,hi-lo);if(L<0)L=0;if(L>1)L=1;
@@ -550,7 +559,8 @@ function iCrop(it){
  return cv
 }
 function iPrev(cv){
- var lut=iLut(cv.lo,cv.hi),c=document.createElement('canvas');c.width=800;c.height=480;
+ var lut=iLut(cv.lo,cv.hi);if(!lut)return '';
+ var c=document.createElement('canvas');c.width=800;c.height=480;
  var x=c.getContext('2d'),im=x.createImageData(800,480),d=im.data,i;
  for(i=0;i<384000;i++){var y=lut[cv.g[i]];d[i*4]=y;d[i*4+1]=y;d[i*4+2]=y;d[i*4+3]=255}
  x.putImageData(im,0,0);
@@ -857,7 +867,7 @@ q('#turn').oninput=function(){q('#turnv').textContent=this.value};
 q('#turn').onchange=function(){act('/api/turn?sec='+this.value,'每页停留 '+this.value+' 秒')};
 q('#bright').oninput=function(){q('#brightv').textContent=this.value};
 q('#bright').onchange=function(){act('/api/led?bright='+this.value,'亮度 '+this.value)};
-buildPages();buildPicks();paintMask(63);applyMode('info');poll();
+buildPages();buildPicks();paintMask(63);applyMode('info');refLoad();poll();
 setInterval(poll,3000);
 document.addEventListener('visibilitychange',function(){if(!document.hidden)poll()});   // 切回来立刻取一次最新状态
 document.addEventListener('keydown',function(e){                                        // Esc 关掉两个遮罩
@@ -889,25 +899,7 @@ static void sendImgPreview()
     if (!gPrevFile) { web.send(507, "text/plain", "no psram preview"); return; }
   }
   uint8_t* f = gPrevFile;
-  memset(f, 0, off);
-  f[0] = 'B'; f[1] = 'M';
-  auto p32 = [](uint8_t* p, uint32_t v) { p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; p[2] = (v >> 16) & 0xFF; p[3] = (v >> 24) & 0xFF; };
-  auto p16 = [](uint8_t* p, uint16_t v) { p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; };
-  p32(f + 2, fileSize);
-  p32(f + 10, off);
-  p32(f + 14, 40);
-  p32(f + 18, PREV_W);
-  p32(f + 22, PREV_H);                             // 正高度 = 底行在前
-  p16(f + 26, 1);
-  p16(f + 28, 8);
-  p32(f + 34, imgBytes);
-  p32(f + 38, 2835); p32(f + 42, 2835);
-  p32(f + 46, 256);                                // 调色板 256 级灰
-  p32(f + 50, 0);
-  for (int i = 0; i < 256; i++) {
-    f[54 + i * 4] = (uint8_t)i; f[55 + i * 4] = (uint8_t)i;
-    f[56 + i * 4] = (uint8_t)i; f[57 + i * 4] = 0;
-  }
+  bmpHeader(f, PREV_W, PREV_H, imgBytes);          // 头统一由 imgcodec.h 写
   for (int y = 0; y < PREV_H; y++) {
     uint8_t* row = f + off + (size_t)(PREV_H - 1 - y) * rowB;
     const uint8_t* src = gImgLv + (size_t)(y * 2) * IMG_W;   // 2x2 取左上，400x240
@@ -988,26 +980,28 @@ static void jsonEsc(const char* src, char* dst, size_t n)
 
 static void handleState()
 {
+  // 只发网页真的会用到的：原来还带 name / ink / pre / lat / lon / cast / info，
+  // 前四个网页从不读（ink 还要在每次轮询时扫 48 KB 平面算一遍，纯白烧），
+  // cast 与 info 互为反相，现在统一成 mode 一个字段。
   char cCity[64], cName[32], cSsid[48], cFix[40];
   jsonEsc(cfg.city, cCity, sizeof(cCity));
   jsonEsc(cfg.cdName, cName, sizeof(cName));
   jsonEsc(cfg.ssid, cSsid, sizeof(cSsid));
-  jsonEsc(gImgForce, cFix, sizeof(cFix));
+  jsonEsc(cfg.imgFix, cFix, sizeof(cFix));
   int pv = gPageVis;                       // 报屏上真实的页，不报预渲染时被临时改过的 page
   if (pv < 0 || pv >= PAGE_COUNT) pv = 0;
-  char buf[820];
+  char buf[640];
   snprintf(buf, sizeof(buf),
-           "{\"page\":%d,\"name\":\"%s\",\"turn\":%u,\"rssi\":%d,\"ip\":\"%s\","
-           "\"bright\":%u,\"free\":%u,\"ink\":%lu,\"pre\":%d,\"up\":%lu,"
-           "\"city\":\"%s\",\"pay\":%u,\"cdn\":\"%s\",\"cdd\":\"%s\",\"lat\":%.3f,\"lon\":%.3f,"
-           "\"ssid\":\"%s\",\"fix\":\"%s\",\"cast\":%d,\"info\":%d,\"ieve\":%u,\"pm\":%u,\"fl\":%d,\"sdt\":%llu,\"sdu\":%llu}",
-           pv, PAGE_NAMES[pv], (unsigned)cfg.turn, (int)WiFi.RSSI(),
+           "{\"page\":%d,\"turn\":%u,\"rssi\":%d,\"ip\":\"%s\","
+           "\"bright\":%u,\"free\":%u,\"up\":%lu,"
+           "\"city\":\"%s\",\"pay\":%u,\"cdn\":\"%s\",\"cdd\":\"%s\","
+           "\"ssid\":\"%s\",\"fix\":\"%s\",\"mode\":%d,\"ieve\":%u,\"pm\":%u,\"fl\":%d,\"sdt\":%llu,\"sdu\":%llu}",
+           pv, (unsigned)cfg.turn, (int)WiFi.RSSI(),
            WiFi.localIP().toString().c_str(), (unsigned)gLedBright,
-           (unsigned)ESP.getFreeHeap(), (unsigned long)blackPixels(),
-           (int)gReadyPage, (unsigned long)(millis() / 1000),
-           cCity, (unsigned)cfg.payday, cName, cfg.cdDate, cfg.lat, cfg.lon,
-           cSsid, cFix, (int)cfg.imgOn, (int)cfg.infoOn, (unsigned)cfg.imgEvery,
-           (unsigned)cfg.pageMask, (int)gModeFlushing,
+           (unsigned)ESP.getFreeHeap(), (unsigned long)(millis() / 1000),
+           cCity, (unsigned)cfg.payday, cName, cfg.cdDate,
+           cSsid, cFix, (int)cfg.mode, (unsigned)cfg.imgEvery,
+           (unsigned)cfg.pageMask, (int)gCmd.flushing,
            (unsigned long long)gSdTotal, (unsigned long long)gSdUsed);
   web.send(200, "application/json", buf);
 }
@@ -1308,13 +1302,13 @@ static void webImgPrepare()
     }
     d.close();
   }
-  String fix = String(gImgForce);                     // 当前固定显示的那张，空 = 随机
+  String fix = String(cfg.imgFix);                    // 当前固定显示的那张，空 = 随机
   fix.replace("\"", "_"); fix.replace("\\", "_");
   // 屏上此刻是哪张（只有停在图片页时才有意义）；网页拿它给墙上那张打“屏上”标
   String cur = (gPageVis == PAGE_IMG) ? gImgLast : String("");
   cur.replace("\"", "_"); cur.replace("\\", "_");
   String o = "{\"n\":" + String(n) + ",\"used\":" + String((unsigned long long)sum) +
-             ",\"fix\":\"" + fix + "\",\"cur\":\"" + cur + "\",\"cast\":" + String(cfg.imgOn ? 1 : 0) +
+             ",\"fix\":\"" + fix + "\",\"cur\":\"" + cur + "\",\"mode\":" + String(cfg.mode) +
              ",\"every\":" + String((unsigned)cfg.imgEvery) +
              ",\"items\":[" + items + "]}";
   snprintf(gImgJson, sizeof(gImgJson), "%s", o.c_str());
@@ -1350,73 +1344,58 @@ static void handleImgDel()
   web.send(200, "text/plain; charset=utf-8", b);
 }
 
-// 图片页显示哪张：固定某张（写 gImgForce，掉电前一直有效）或切回随机
+// 图片页显示哪张：固定某张（写 cfg.imgFix，落盘，重启还在）或切回随机
 static void handleFix()
 {
   String v = web.hasArg("name") ? web.arg("name") : String("");
   v.trim();
   v.replace("\\", ""); v.replace("/", "");
   if (v.length() == 0 || v == "0") {
-    gImgForce[0] = 0;
+    cfg.imgFix[0] = 0;
+    gCfgSaveReq = true;
     web.send(200, "text/plain; charset=utf-8", "已切回随机");
     return;
   }
   if (!imgIsBmp(v) || v.length() > 31) { web.send(400, "text/plain; charset=utf-8", "bad name"); return; }
-  strncpy(gImgForce, v.c_str(), 31);
-  gImgForce[31] = 0;
+  strncpy(cfg.imgFix, v.c_str(), sizeof(cfg.imgFix) - 1);
+  cfg.imgFix[sizeof(cfg.imgFix) - 1] = 0;
+  gCfgSaveReq = true;                      // 落盘交给 appTask（Web 线程不碰 SD）
   char b[80];
-  snprintf(b, sizeof(b), "已固定 %s", gImgForce);
+  snprintf(b, sizeof(b), "已固定 %s", cfg.imgFix);
   web.send(200, "text/plain; charset=utf-8", b);
 }
 
-// 显示模式：info = 信息轮播，frame = 电子相框。两者互斥，切了立刻生效。
+// 显示模式：info = 信息轮播，frame = 电子相框。cfg.mode 一个字段说了算。
 // 图像正在推的 53 秒里不硬中断（会花屏），只是把目标模式记下来，推完这轮自然切过去。
 static void handleCast()
 {
-  bool wasFrame = cfg.imgOn && !cfg.infoOn;
-  bool changed = false;
-  if (web.hasArg("mode")) {
-    String m = web.arg("mode");
-    bool frame;
-    if (m == "frame") frame = true;
-    else if (m == "info") frame = false;
-    else { web.send(400, "text/plain", "mode = info|frame"); return; }
-    cfg.infoOn = !frame;
-    cfg.imgOn  =  frame;
-    if (frame) {
-      gImgNow = true;                    // 立刻出一张，别让人等满一个间隔
-      if (web.hasArg("next")) gImgForce[0] = 0;
-      page = PAGE_IMG;
-    } else {
-      page = firstPage();                // 回到第一张参与轮播的页
-      dropPrefetch();
-    }
-    changed = true;
-  } else {                               // 兼容旧参数（脚本里还在用 /api/cast?on=）
-    if (web.hasArg("info")) {
-      bool on = web.arg("info").toInt() != 0;
-      if (on) { cfg.infoOn = true; cfg.imgOn = false; page = firstPage(); }
-      changed = true;
-    }
-    if (web.hasArg("img") || web.hasArg("on")) {
-      String v = web.hasArg("img") ? web.arg("img") : web.arg("on");
-      bool on = v.toInt() != 0;
-      if (on) { cfg.imgOn = true; cfg.infoOn = false; gImgNow = true; page = PAGE_IMG; }
-      changed = true;
-    }
+  bool wasFrame = modeFrame();
+  if (!web.hasArg("mode")) { web.send(400, "text/plain", "mode = info|frame"); return; }
+  String m = web.arg("mode");
+  bool frame;
+  if (m == "frame") frame = true;
+  else if (m == "info") frame = false;
+  else { web.send(400, "text/plain", "mode = info|frame"); return; }
+
+  cfg.mode = frame ? MODE_FRAME : MODE_INFO;
+  if (frame) {
+    gCmd.imgNow = true;                   // 立刻出一张，别让人等满一个间隔
+    if (web.hasArg("next")) cfg.imgFix[0] = 0;   // 「立即换一张」= 放开固定，随机换
+    page = PAGE_IMG;
+    gCmd.askJump(PAGE_COUNT);
+  } else {
+    page = firstPage();                   // 回到第一张参与轮播的页
+    gCmd.askJump(page + 1);
   }
-  if (changed) {
-    cfgPageModeFix();
-    skipWait = true;                     // 正在停留的那一页立刻让位
-    gTurnSaveReq = true;
-    dropPrefetch();
-    // 真换了模式才要一次整屏全刷；重发同一个 mode 不该平白闪 26 秒
-    if (wasFrame != (cfg.imgOn && !cfg.infoOn)) gModeFlush = true;
-  }
+  gTurnSaveReq = true;                    // 模式也要落盘
+  dropPrefetch();
+  // 真换了模式才要一次整屏全刷；重发同一个 mode 不该平白闪 26 秒
+  if (wasFrame != modeFrame()) gCmd.modeFlush = true;
+
   char b[96];
-  snprintf(b, sizeof(b), "%s（信息 %s · 相框 %s）",
-           cfg.imgOn ? "电子相框" : "信息轮播",
-           cfg.infoOn ? "开" : "关", cfg.imgOn ? "开" : "关");
+  snprintf(b, sizeof(b), "%s（模式 = %s）",
+           modeFrame() ? "电子相框" : "信息轮播",
+           modeFrame() ? "frame" : "info");
   web.send(200, "text/plain; charset=utf-8", b);
 }
 
@@ -1427,7 +1406,7 @@ static void handlePages()
   if (m <= 0 || (m & 0x3F) == 0) { web.send(400, "text/plain; charset=utf-8", "mask 至少留一页"); return; }
   cfg.pageMask = (uint8_t)(m & 0x3F);
   // 当前页要是刚被取消勾选，立刻挪到下一个还开着的页
-  if (!pageOn(page)) { page = firstPage(); skipWait = true; }
+  if (!pageOn(page)) { page = firstPage(); gCmd.askJump(page + 1); }
   dropPrefetch();
   gTurnSaveReq = true;
   char b[80];
@@ -1468,23 +1447,21 @@ static void handleThumb()
 
   uint8_t hdr[54];
   if (f.read(hdr, 54) != 54) { f.close(); web.send(400, "text/plain", "short header"); return; }
-  uint32_t off  = (uint32_t)hdr[10] | ((uint32_t)hdr[11] << 8) | ((uint32_t)hdr[12] << 16) | ((uint32_t)hdr[13] << 24);
-  int32_t  w    = (int32_t)((uint32_t)hdr[18] | ((uint32_t)hdr[19] << 8) | ((uint32_t)hdr[20] << 16) | ((uint32_t)hdr[21] << 24));
-  int32_t  hh   = (int32_t)((uint32_t)hdr[22] | ((uint32_t)hdr[23] << 8) | ((uint32_t)hdr[24] << 16) | ((uint32_t)hdr[25] << 24));
-  uint16_t bpp  = (uint16_t)(hdr[28] | (hdr[29] << 8));
-  uint32_t comp = (uint32_t)hdr[30];
-  if (w != IMG_W || (hh != IMG_H && hh != -IMG_H) || comp != 0 || (bpp != 8 && bpp != 24)) {
+  BmpInfo bi = bmpParse(hdr);
+  if (!bi.ok || bi.w != IMG_W || (bi.h != IMG_H && bi.h != -IMG_H)) {
     f.close(); web.send(400, "text/plain", "unsupported bmp"); return;
   }
-
-  const uint32_t rowB = (uint32_t)w * (bpp / 8);
+  const uint32_t off = bi.off;
+  const int32_t  hh  = bi.h;
+  const uint16_t bpp = bi.bpp;
+  const uint32_t rowB = bi.rowB;
   const uint32_t tot  = (uint32_t)TH_W * TH_H;
 
   if (!gThFile) {
-    gThFile = (uint8_t*)heap_caps_malloc(1078 + tot, MALLOC_CAP_SPIRAM);
+    gThFile = (uint8_t*)heap_caps_malloc(BMP_HDR + tot, MALLOC_CAP_SPIRAM);
     if (!gThFile) { f.close(); web.send(507, "text/plain", "no psram"); return; }
   }
-  uint8_t* g = gThFile + 1078;           // 先放原始灰度，后面原地换成 REF 灰度
+  uint8_t* g = gThFile + BMP_HDR;        // 先放原始灰度，后面原地换成 REF 灰度
 
   static uint8_t pal[256];               // 8 位图的调色板未必是灰阶，按分量算亮度
   if (bpp == 8) {
@@ -1492,7 +1469,7 @@ static void handleThumb()
     for (int i = 0; i < 256; i++) {
       uint8_t q[4] = {0, 0, 0, 0};
       f.read(q, 4);
-      pal[i] = (uint8_t)(((uint32_t)q[2] * 30 + (uint32_t)q[1] * 59 + (uint32_t)q[0] * 11) / 100);
+      pal[i] = bmpLuma(q[0], q[1], q[2]);
     }
   }
 
@@ -1526,31 +1503,17 @@ static void handleThumb()
     } else {
       for (int tx = 0; tx < TH_W; tx++) {
         const uint8_t* p = row24 + (size_t)tx * 15;
-        uint8_t v = (uint8_t)(((uint32_t)p[2] * 30 + (uint32_t)p[1] * 59 + (uint32_t)p[0] * 11) / 100);
+        uint8_t v = bmpLuma(p[0], p[1], p[2]);
         row[tx] = v; hist[v]++;
       }
     }
   }
   f.close();
 
-  uint32_t c2 = tot * 2 / 100, c99 = tot * 99 / 100;
-  uint32_t acc = 0; int lo8 = 0, hi8 = 255; bool gotLo = false;
-  for (int v = 0; v < 256; v++) {
-    acc += hist[v];
-    if (!gotLo && acc >= c2) { lo8 = v; gotLo = true; }
-    if (acc >= c99) { hi8 = v; break; }
-  }
-  if (hi8 <= lo8) { lo8 = 0; hi8 = 255; }
-
-  static uint8_t lut[256];
-  for (int v = 0; v < 256; v++) {
-    float L = ((float)v - (float)lo8) / (float)(hi8 - lo8);
-    if (L < 0) L = 0;
-    if (L > 1) L = 1;
-    int lv = 0;
-    for (int i = 0; i < 24; i++) if (L >= (IMG_REF[i] + IMG_REF[i + 1]) * 0.5f) lv = i + 1;
-    lut[v] = (lv >= 24) ? 255 : (uint8_t)(IMG_REF[lv] * 255.0f + 0.5f);
-  }
+  // 分位拉伸 + 24 档分档（和出图同一份实现），再把级号还原成灰度
+  static uint8_t lvl[256], lut[256];
+  bmpLevelLut(hist, tot, IMG_REF, lvl);
+  for (int v = 0; v < 256; v++) lut[v] = (lvl[v] >= 24) ? 255 : (uint8_t)(IMG_REF[lvl[v]] * 255.0f + 0.5f);
   for (uint32_t i = 0; i < tot; i++) g[i] = lut[g[i]];
 
   // 就地上下翻：BMP 正高度要求底行在前（g 是图上缘在前）
@@ -1560,22 +1523,32 @@ static void handleThumb()
     for (int i = 0; i < TH_W; i++) { uint8_t t = pa[i]; pa[i] = pz[i]; pz[i] = t; }
   }
 
-  const uint32_t off2 = 1078;
-  const uint32_t fsz  = off2 + tot;
+  const uint32_t fsz = BMP_HDR + tot;
   uint8_t* b = gThFile;
-  memset(b, 0, off2);
-  auto p32 = [](uint8_t* p, uint32_t v) { p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; p[2] = (v >> 16) & 0xFF; p[3] = (v >> 24) & 0xFF; };
-  auto p16 = [](uint8_t* p, uint16_t v) { p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; };
-  b[0] = 'B'; b[1] = 'M';
-  p32(b + 2, fsz); p32(b + 10, off2); p32(b + 14, 40);
-  p32(b + 18, TH_W); p32(b + 22, TH_H);
-  p16(b + 26, 1); p16(b + 28, 8); p32(b + 34, tot);
-  p32(b + 38, 2835); p32(b + 42, 2835); p32(b + 46, 256); p32(b + 50, 0);
-  for (int i = 0; i < 256; i++) { b[54 + i * 4] = i; b[55 + i * 4] = i; b[56 + i * 4] = i; b[57 + i * 4] = 0; }
+  bmpHeader(b, TH_W, TH_H, tot);          // 头统一由 imgcodec.h 写
 
   web.setContentLength(fsz);
   web.send(200, "image/bmp", "");
   web.sendContent((const char*)b, fsz);
+}
+
+// 24 档反射率表 / TP 表下发给网页：网页上传预览必须和板子用同一份，
+// 以前 JS 里硬编码了 25 个 float，改档位就分叉
+static void handleRef()
+{
+  String o = "{\"ref\":[";
+  char f[16];
+  for (int i = 0; i < 25; i++) {
+    snprintf(f, sizeof(f), i ? ",%.4f" : "%.4f", IMG_REF[i]);
+    o += f;
+  }
+  o += "],\"tp\":[";
+  for (int i = 0; i < 24; i++) {
+    snprintf(f, sizeof(f), i ? ",%u" : "%u", (unsigned)IMG_TP[i]);
+    o += f;
+  }
+  o += "]}";
+  web.send(200, "application/json", o);
 }
 
 // ---------------------------------------------------------------- WiFi
@@ -1634,6 +1607,8 @@ static void webApplyPending()
   if (gImgReq) webImgPrepare();
   if (gLogClearReq) { gLogClearReq = false; sdClearLog(); }
   if (gTurnSaveReq) { gTurnSaveReq = false; cfgSaveSd(); }
+  // 城市 / 倒计时 / 轮播间隔 / 固定哪张图……任何配置改动都在这一处落盘
+  if (gCfgSaveReq) { gCfgSaveReq = false; cfgSaveSd(); }
 
   if (gCityReq) {
     gCityReq = false;
@@ -1650,7 +1625,7 @@ static void webApplyPending()
       dropPrefetch();                   // 天气页内容变了，旧预渲染帧不能再顶上来
       if (gCityApply) {
         page = 0;                       // 直接跳到天气页看结果
-        skipWait = true;
+        gCmd.askJump(1);
       }
       Serial.printf("web: city=%s lat=%.2f lon=%.2f saved=%d apply=%d\n",
                     cfg.city, lat, lon, (int)ok, (int)gCityApply);
@@ -1667,7 +1642,7 @@ static void webApplyPending()
     dropPrefetch();                     // 倒计时页内容变了
     if (gCdApply) {                     // 只保存就不动屏，避免改一半就把屏刷一遍
       page = 3;
-      skipWait = true;
+      gCmd.askJump(4);
     }
     Serial.printf("web: payday=%u cd=%s %s saved=%d apply=%d\n",
                   (unsigned)cfg.payday, cfg.cdName, cfg.cdDate, (int)ok, (int)gCdApply);
@@ -1685,18 +1660,18 @@ static void handlePage()
 {
   int n = web.hasArg("n") ? web.arg("n").toInt() : 0;
   if (n < 1 || n > PAGE_COUNT) { web.send(400, "text/plain", "n out of range"); return; }
-  if (web.hasArg("img")) {                    // 调试：强制图片页出指定那张
+  if (web.hasArg("img")) {                    // 点播：这次就出指定那张
     String v = web.arg("img");
-    if (v.length() == 0 || v == "0") gImgForce[0] = 0;
-    else { strncpy(gImgForce, v.c_str(), 31); gImgForce[31] = 0; }
+    if (v.length() == 0 || v == "0") cfg.imgFix[0] = 0;
+    else { strncpy(cfg.imgFix, v.c_str(), sizeof(cfg.imgFix) - 1); cfg.imgFix[sizeof(cfg.imgFix) - 1] = 0; }
   }
   page = n - 1;
-  skipWait = true;
-  // 相框模式（appLoop 的模式一分支）平时只认 imgDue()，不看 page / gImgForce：
-  // 点播一张图就等于“现在就要出一张”，用 gImgNow 显式通知它一次。
+  gCmd.askJump(n);
+  // 相框模式（appLoop 的模式一分支）平时只认 imgDue()，不看 page / cfg.imgFix：
+  // 点播一张图就等于“现在就要出一张”，用 imgNow 显式通知它一次。
   // （不要用 gImgAt = 0 伪造到期：那要 millis() 大于一个 img_every 才成立，
   //  开机不足 10 分钟时点了没有任何反应。）
-  if (cfg.imgOn && !cfg.infoOn) gImgNow = true;
+  if (modeFrame()) gCmd.imgNow = true;
   char buf[40];
   snprintf(buf, sizeof(buf), "jump -> %s", PAGE_NAMES[page]);
   web.send(200, "text/plain", buf);
@@ -1708,6 +1683,7 @@ static void handleTurn()
   if (s < 30 || s > 3600) { web.send(400, "text/plain", "sec must be 30..3600"); return; }
   cfg.turn = s;
   gTurnSaveReq = true;                  // appTask 里写进 /config.json，重启不丢
+  if (modeInfo()) gCmd.askRedraw();     // 停页间隔变了，当前页按新间隔重新计时
   char buf[48];
   snprintf(buf, sizeof(buf), "turn=%d s (saved)", s);
   web.send(200, "text/plain", buf);
@@ -1718,7 +1694,7 @@ static void handleRefresh()
   dropPrefetch();                       // 不留旧帧，否则"刷新"会拿预渲染的旧内容顶上去
   wxFresh = false;                      // 天气也真刷一遍，不是拿 10 分钟内的旧值重画
   wxFailAt = 0;
-  skipWait = true;
+  gCmd.askRedraw();
   web.send(200, "text/plain", "redraw");
 }
 
@@ -1793,6 +1769,7 @@ static void webBegin()
   web.on("/api/pages", handlePages);
   web.on("/api/imgevery", handleImgEvery);
   web.on("/api/thumb", handleThumb);
+  web.on("/api/ref", handleRef);
   web.on("/api/put", HTTP_POST, handlePutDone, handlePutData);
   web.on("/api/log/clear", handleLogClear);
   web.onNotFound([]() { web.send(404, "text/plain", "404"); });

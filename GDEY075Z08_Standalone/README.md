@@ -36,12 +36,12 @@
 
 一块屏同时只能显示一样东西，所以两种模式互斥，网页顶部两个大按钮切换，点了 1 s 内生效：
 
-| 模式 | `info_on` / `img_on` | 行为 |
+| 模式 | `mode` | 行为 |
 |---|---|---|
-| 信息轮播 | 1 / 0 | 六页按 `turn` 秒翻，走完一圈三色全刷一次；哪几页参与由 `page_mask` 的 6 个勾选决定 |
-| 电子相框 | 0 / 1 | 出一张图后**停在屏上不掉电**，到 `img_every` 秒换下一张，全程不回信息页 |
+| 信息轮播 | 0 | 六页按 `turn` 秒翻，走完一圈三色全刷一次；哪几页参与由 `page_mask` 的 6 个勾选决定 |
+| 电子相框 | 1 | 出一张图后**停在屏上不掉电**，到 `img_every` 秒换下一张，全程不回信息页 |
 
-- 切换落在 `cfg.infoOn / cfg.imgOn / cfg.pageMask / cfg.imgEvery`，NVS 与 `/config.json` 双写，断电重启保持
+- 切换落在 `cfg.mode / cfg.pageMask / cfg.imgEvery`，只写卡上的 `/config.json`（`mode` 是唯一真相；老文件里的 `info_on` / `img_on` 读的时候仍认，写的时候两个旧键也照写，方便老脚本）
 - **两个模式互切时整屏全刷一次**（三色 OTP 波形 ~26 s），把上一个模式留下的残影擦净：
   - 相框 → 信息：切过去第一件事就是全刷，然后才画第一张参与页（全刷后不再白擦一遍，省 10 s）；实测切到首屏共 34 s
   - 信息 → 相框：不再单独刷一次，因为出图第一步本身就是同一条 `panelShowColor` 全刷；实测 53 s 出图，没有多花 26 s
@@ -93,13 +93,14 @@ SD 卡约定：`/img/*.bmp`，**800×480**、未压缩、8 位灰度或 24 位�
 - `POST /api/put`，`Content-Type: application/octet-stream`，`X-Name` 头带文件名，body 就是 BMP 本体
 - 设备先整包收进 400 KB PSRAM，收完校验（800×480、`comp=0`、8/24 位、文件长度 = 头偏移 + 像素字节）再一次性写 `/img/<name>.part` → `rename` 成 `.bmp`；不合格返回 400 并删掉半成品
 - 收包过程一块 SD 都不碰：否则 appTask 的字形读卡会按住 VFS 锁几秒，TCP 窗口一停 `readBytes` 就返回 0，传输会在 50 KB 左右断掉（实测过）
-- `GET /api/img` 返回 `{"n":30,"used":126976000,"fix":"02_gojo.bmp","cur":"03_itachi.bmp","cast":0,"every":600,"items":[…]}`；`cast` = 相框模式是否开着，`every` = 换图间隔秒数，`fix` =「固定」选中的那张，`cur` = **此刻真正在屏上的那张**（相框模式下才有值，推图进行中的那 53 s 仍是上一张）；**板子正在推图时会返回 `{"items":null}`**（网页自动 8 s × 6 次重试，脚本必须先判 `items`）
+- `GET /api/img` 返回 `{"n":30,"used":126976000,"fix":"02_gojo.bmp","cur":"03_itachi.bmp","mode":1,"every":600,"items":[…]}`；`mode` = 0 信息轮播 / 1 电子相框（旧版的 `cast` 字段已删），`every` = 换图间隔秒数，`fix` =「固定」选中的那张（**落盘在 `/config.json`，重启还在**），`cur` = **此刻真正在屏上的那张**（相框模式下才有值，推图进行中为空）；**板子正在推图时会返回 `{"items":null}`**（网页自动 8 s × 6 次重试，脚本必须先判 `items`）
 - `GET /api/thumb?name=xxx.bmp` 返回 160×96 8 位灰度 BMP（16 438 B）——网页缩略图墙用。只 `seek` 读 96 行，不读整张 385 KB；拉伸用这 15 360 个样本估 2%/99% 分位，再按同一套 24 个中点还原，所以缩略图就是上屏效果。单张约 0.5 s
+- `GET /api/ref` 返回 `{"ref":[25 个分位],"tp":[24 个中点]}`，就是固件里那套 24 档阶梯（`IMG_REF` / `IMG_TP`）。网页启动时拉一次，局部预览和高亮都用它，不再在 JS 里抄一份常量——改档位只改固件一处
 - `GET /api/cast?mode=info|frame[&next=1]` 切换显示模式（互斥，立刻生效，落盘）；`next=1` 表示相框模式立刻换下一张。**真换了模式时会先整屏三色全刷一次**（~26 s，切到相框时由出图自带的那次全刷承担，不重复）
-- `GET /api/cast?on=0|1`、`?info=0|1`、`?img=0|1` 旧参数仍可用（脚本兼容），语义同上
+- 旧的 `/api/cast?on=/?info=/?img=` 三套参数**已删**（`info_on` / `img_on` 两个开关合并成一个 `mode`，留着就等于还有第二种真相）
 - `GET /api/pages?mask=N` 信息轮播参与页，bit0..bit5 = 天气/日历/行情/倒计时/金句/热点，至少一位为 1（`mask=63` 全开）
 - `GET /api/imgevery?sec=30..86400` 相框换图间隔，改了就从现在重新计时
-- `GET /api/fix?name=xxx.bmp` 固定图片页出这一张；`name=0` 切回每轮随机（状态存 RAM，重启恢复随机）
+- `GET /api/fix?name=xxx.bmp` 固定图片页出这一张；`name=0` 切回每轮随机
 - `GET /api/del?name=xxx.bmp` 删除（走 appTask 邮箱里 `SD.remove`，等 6 s 返回结果）
 - 图片页时 `GET /api/shot` 返回 **400×240 8 位灰度预览**（97,078 B，`row[x] = REF[lv]*255`，2×2 取样），不再是空白纸
 
@@ -122,6 +123,32 @@ SD 卡约定：`/img/*.bmp`，**800×480**、未压缩、8 位灰度或 24 位�
 - 切页签自动回到页面顶部；离开「图片」页就清空缩略图队列，不再占着设备那条单连接。
 - 状态页预览 10 秒自动刷新，但设备在忙（全刷 / 推图）或页面在后台时暂停，别跟重活抢连接。
 - `Esc` 关掉图片预览层和屏幕放大层。
+
+## 代码结构（2026-12-11 去重收敛）
+
+同一条规则以前有 2–3 套实现，改一处忘一处就会“网页显示的和屏上不一样”。这一版把重复实现收成单点，行为口径一个字没改：
+
+| 原来 | 现在 |
+| --- | --- |
+| BMP 解析 / 亮度 / 24 档分档 / 写 BMP 头 各抄 3 份（`imgLoad`、`handleThumb`、`sendImgPreview`） | 新增 `imgcodec.h`：`bmpParse` / `bmpLuma` / `bmpLevelLut` / `bmpHeader`，三处都调它 |
+| `skipWait`、`gModeFlush`、`gModeFlushing`、`gImgNow` 四个散落的跨任务标志 | 一个 `struct CmdQ gCmd`（`jump` / `redraw` / `imgNow` / `modeFlush` / `flushing`），`askJump()` / `askRedraw()` / `pending()` |
+| 三个“停在某处等”的循环各写一遍 `beat` / `pollSerial` / `webApplyPending` / `webShotTake` | `svcTick()` + `serviceWait(stepMs, limitMs, want)`；信息页那圈特有的“每秒补网 / 对整分钟 / 烤下一页”收进 `stayInfoPage()` |
+| 三处整屏全刷（模式切换、轮播一圈、出图自带） | `fullFlush(why)` 统一（出图那条仍在 `img75.h`，波形是图片专用的） |
+| `infoOn` + `imgOn` 两个 bool 描述同一件事，还要 `cfgPageModeFix()` 兜底归一 | 单个 `cfg.mode` + `modeInfo()` / `modeFrame()`；`cfgSanitize()` 只做越界修正 |
+| `gImgForce[32]`（RAM）+ 网页显示“已固定”，重启就丢 | 并进 `cfg.imgFix`，跟 `mode` 一起落盘 |
+| 38 个字体常量名对 15 组参数（`F24B` 其实是 22 px、`F56` 其实是 48 px、`N160` 其实是 122 px） | `gfx75.h` 只留 17 个真名：`F14 F16 F16G F20 F20G F22 F22G F22B F22BG F30 F30G F30B F48 F48G F48B N122B N232B` |
+| 5 个行情拉取器各抄一遍 `httpGet + deserializeJson` | `net75.h` 的 `httpJson()` / `httpJsonF()`（带字段过滤的 yahoo 用后者） |
+| `/api/state` 每次轮询都跑 `blackPixels()` 扫 48 KB，还带 7 个没人用的字段 | 只回 18 个字段：`page turn rssi ip bright free up city pay cdn cdd ssid fix mode ieve pm fl sdt sdu`（旧 `name/ink/pre/lat/lon/cast/info` 已删） |
+| 开发用的 `w`（字宽探针）/ `D`（平面 dump）两条串口命令 | 删掉 |
+
+**明确没动的四处**（看着像重复，其实是换体验的）：
+
+- 预渲染（`dropPrefetch` 11 处调用、`PRE_LEAD` / `PRE_TTL`）：每页省约 28 s，规则原样保留
+- 24 档阶梯 + 全刷清场：口径不变，只是调用点合并
+- `icons75.h` 双尺寸图标（19 个 × 226/66 两档，约 136 KB Flash）：运行时降采样能省一半，但缩到 66 px 会掉细节
+- `lunar_tab.h` 40 KB 农历表：数据不是重复
+
+实测：编 1 778 099 B（比上一版少 1.4 KB）；重启后 `mode` / `img_fix` 都还在。
 
 实机抓帧（`preview/`）：
 

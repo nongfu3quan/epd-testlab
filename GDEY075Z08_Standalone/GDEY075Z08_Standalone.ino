@@ -38,10 +38,23 @@ static int page = 0;
 // 屏上此刻真正是哪一页。page 在预渲染时会被临时改成下一页（整页画进 planeAlt 用），
 // 网页读 page 会看到几秒钟的假页号，所以对外只报这个。
 static volatile int gPageVis = 0;
-static bool skipWait = false;
-// 两个模式互切时要求的“整屏全刷一次”（三色 OTP 波形 ~26 s）：网页置位，appTask 消费。
-volatile bool gModeFlush = false;
-volatile bool gModeFlushing = false;   // 正在刷（网页用来显示“全刷中”，别让人以为卡死）
+// ---------------------------------------------------------------- 请求通道
+// 网页/串口 → appTask 的请求全部走这一个入口。以前散成三个裸标志：
+//   skipWait   —— 同时表示“跳页”“重画这一页”“模式切换让位”“参数改了重画”四件事；
+//   gImgNow    —— 相框“立刻出一张”；
+//   gModeFlush —— 切模式后整屏全刷。
+// 谁清了谁没清全靠注释记，点播那次“点了没反应”就是这一团的直接后果。
+struct CmdQ {
+  volatile int  jump   = 0;        // 0 = 无；1..PAGE_COUNT = 跳到第 n 页
+  volatile bool redraw = false;    // 重画当前页（不换页）
+  volatile bool imgNow = false;    // 相框：立刻出一张
+  volatile bool modeFlush = false; // 切模式后整屏全刷一次
+  volatile bool flushing  = false; // 全刷进行中（网页显示“整屏全刷中”）
+  inline void askJump(int n) { jump = n; }
+  inline void askRedraw()    { redraw = true; }
+  inline bool pending() const { return jump || redraw; }   // 停在某处时“该走了”
+};
+CmdQ gCmd;
 static void dropPrefetch();          // 定义在后面（预渲染那一节），串口/网页都要能作废旧帧
 
 // Clock window the PC refreshed every minute: x 656..784, y 0..58.
@@ -107,12 +120,17 @@ static void pollSerial()
 {
   while (Serial.available()) {
     int c = Serial.read();
-    if (c == 'n' || c == 'N') skipWait = true;
+    if (c == 'n' || c == 'N') gCmd.askRedraw();
     else if (c == 'p') {                      // p<n>: jump to page n for a frame dump
       int v = Serial.parseInt();
-      if (v >= 1 && v <= PAGE_COUNT) { page = v - 1; skipWait = true; }
+      if (v >= 1 && v <= PAGE_COUNT) gCmd.askJump(v);
     }
-    else if (c == 'R' || c == 'r') { prefs.clear(); delay(200); ESP.restart(); }
+    else if (c == 'R' || c == 'r') {          // 恢复出厂：配置只在卡上，删了它重启
+      bool ok = cfgFactoryReset();
+      Serial.printf("factory reset: %s, restarting\n", ok ? "ok" : "fail");
+      delay(200);
+      ESP.restart();
+    }
     else if (c == 'B' || c == 'b') sdDumpLog();        // print /boot.log and .1
     else if (c == 'M' || c == 'm') {                    // toggle "always live" for the market tiles
       gForceLive = !gForceLive;
@@ -145,29 +163,9 @@ static void pollSerial()
       int v = Serial.parseInt();
       if (v >= 0 && v <= 255) { gLedBright = (uint8_t)v; gLedRefreshReq = true; Serial.printf("led bright=%d\n", v); }
     }
-    else if (c == 'w' || c == 'W') {                  // 字宽探针：textWidth 和真实墨迹盒对不对得上
-      static const char* T1 = "黄昏早随了白茫茫的烟的消失";
-      static const char* T2 = "只剩下朦胧的夜";
-      for (int k = 0; k < 2; k++) {
-        const char* s = k ? T2 : T1;
-        int w = textWidth(s, F48B);
-        int bl, bt, br, bb;
-        strInk(s, F48B, 100, 100, &bl, &bt, &br, &bb);
-        Serial.printf("wtest[%d] bytes=%d chars=%d textWidth=%d inkL=%d inkR=%d inkW=%d\n",
-                      k, (int)strlen(s), (int)(strlen(s) / 3), w, bl, br, br - bl + 1);
-      }
-    }
     else if (c == 'T') {                              // T<n>: 临时改翻页间隔（秒），不落盘
       int v = Serial.parseInt();
-      if (v > 0) { cfg.turn = v; Serial.printf("turn=%u\n", (unsigned)cfg.turn); }
-    }
-    else if (c == 'D' || c == 'd') {
-      Serial.printf("PAGE %s ink=%lu\nBEGIN\n", PAGE_NAMES[page], (unsigned long)blackPixels());
-      for (int y = 0; y < SCR_H; y++) {
-        for (int i = 0; i < ROW_B; i++) Serial.printf("%02x", planeBW[y * ROW_B + i]);
-        Serial.print('\n');
-      }
-      Serial.println("END");
+      if (v > 0) { cfg.turn = v; gCmd.askRedraw(); Serial.printf("turn=%u\n", (unsigned)cfg.turn); }
     }
   }
 }
@@ -201,7 +199,7 @@ static void clockTick(const struct tm& t)
   fillRect(CLK_X, CLK_Y - gDy, CLK_W, wipeH, CW);
   char buf[12];
   snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
-  drawText(784, 2 - gDy, buf, N46, CB, 2);
+  drawText(784, 2 - gDy, buf, F48B, CB, 2);
   hLine(CLK_X, 784, HDR_RULE - gDy, CB, 1);   // re-strike the missing piece
 
   panelShowClock(CLK_X, CLK_Y, CLK_W, CLK_H);
@@ -256,6 +254,7 @@ static void prewarmGlyphs()
 static volatile int gReadyPage = -1;   // planeAlt 里现成是哪一页
 static uint32_t gReadyAt = 0;
 static const uint32_t PRE_TTL = 900000; // 预渲染帧最多用 15 分钟
+static const int PRE_LEAD = 60;         // 翻页前多少秒开始烤下一页
 
 static inline void dropPrefetch() { gReadyPage = -1; }
 
@@ -288,19 +287,14 @@ static int pageNext(int p, bool* wrap)
 
 static int pageAfter(int p) { bool w; return pageNext(p, &w); }
 
-// ---------------------------------------------------------------- 图片轮播（独立节拍）
-// 信息页按 cfg.turn 走自己的页码，图片按 cfg.imgEvery 到点插一张。
-// 两套计时互不影响：插完图回到被打断的那一页继续停，页码不动。
+// ---------------------------------------------------------------- 图片页（独立模式）
+// 相框模式按 cfg.imgEvery 换图；信息轮播只在你点播一张时才出图。
 static uint32_t gImgAt = 0;              // 上一次出图（或开机）的时刻
-// “现在就要出一张”的一次性请求（网页点播 / 立即换一张 / 切到相框）。
-// 不能靠把 gImgAt 清零来伪造到期：millis() 还小的时候（开机不到一个间隔）那样算不出到期，
-// 点了就等于石沉大海，得等真的到点。
-volatile bool gImgNow = false;
-static const uint32_t IMG_HOLD = 15000;  // 图推完后停多久再回信息页
+static const uint32_t IMG_HOLD = 15000;  // 信息模式点播一张图后停多久再回轮播
 
 static bool imgDue()
 {
-  if (!cfg.imgOn || cfg.imgEvery < 1) return false;
+  if (!modeFrame() || cfg.imgEvery < 1) return false;
   return (int32_t)(millis() - gImgAt) >= (int32_t)((uint32_t)cfg.imgEvery * 1000UL);
 }
 
@@ -324,32 +318,59 @@ static uint32_t showImageOnce()
 
 #include "web75.h"   // 网页控制台（放在 page / gReadyPage 之后，才能看到它们）
 
-// 图推完之后停一会儿让人看，期间网页跳页立刻响应（要在 web75.h 之后，用到 webApplyPending）
-// 只在「信息轮播里插一张图」那条路径上用；电子相框模式走 frameHold()，图是一直留在屏上的。
+// ---------------------------------------------------------------- 等待骨架
+// “停在某处等”的地方有三个（点播后停 15 s、相框定格、信息页停 turn 秒），
+// 每个循环都要 beat/pollSerial/webApplyPending/webShotTake 这几口服务。
+// 以前三个循环各抄一遍，后来漏过一两处，网页就会在等的时候不响应。现在只有这一份。
+static inline void svcTick()
+{
+  beat();                // 喂看门狗
+  pollSerial();
+  webApplyPending();
+  webShotTake();
+}
+
+// 停在某处等：每 stepMs 做一口服务；limitMs=0 表示不限时；want 是这次等的是哪种模式，
+// 模式被切走立刻返回（否则会按旧模式的节奏把屏推错）。
+// 以前三个等待循环各抄一遍 beat/pollSerial/webApplyPending/webShotTake，漏过一两处网页就会卡死。
+static void serviceWait(uint32_t stepMs, uint32_t limitMs, uint8_t want)
+{
+  uint32_t t0 = millis();
+  while (!gCmd.pending() && cfg.mode == want && (!limitMs || millis() - t0 < limitMs)) {
+    delay(stepMs);
+    svcTick();
+  }
+}
+
+// 三色整屏全刷（~26 s）：所有“要把上一模式的残影擦干净”的地方都走这一条，
+// 别再各抄一遍 canvasClear + panelShowColor + 灯暂停 + 计时。
+static void fullFlush(const char* why)
+{
+  gLedPaused = true;
+  canvasClear(CW);
+  uint32_t t0 = millis();
+  gCmd.flushing = true;
+  panelShowColor();
+  gCmd.flushing = false;
+  gLedPaused = false;
+  Serial.printf("flush: %s %lums\n", why, (unsigned long)(millis() - t0));
+  beat();
+}
+
+// 出图后停一会儿让人看（IMG_HOLD），期间网页请求立刻响应。
+// 返回 true 表示“该回 appLoop 重新分派了”（跳页 / 重画 / 切模式）。
 static bool holdImage()
 {
-  for (uint32_t i = 0; i < IMG_HOLD / 100; i++) {
-    delay(100);
-    beat();
-    pollSerial();
-    webApplyPending();
-    webShotTake();
-    if (skipWait) { skipWait = false; return true; }   // 跳页请求在这里消费掉，别留给下一页
-    if (cfg.infoOn && !cfg.imgOn) return true;         // 期间切回信息模式：立刻走
-  }
-  return false;
+  serviceWait(100, IMG_HOLD, MODE_INFO);
+  return gCmd.pending() || modeFrame();
 }
 
 // 电子相框：屏上就停这张图（墨水屏不掉电），等到下次该换图 / 网页要求换 / 切模式才走
 static void frameHold()
 {
-  while (cfg.imgOn && !cfg.infoOn && !imgDue() && !gImgNow) {
-    delay(100);
-    beat();
-    pollSerial();
-    webApplyPending();
-    webShotTake();
-    if (skipWait) { skipWait = false; return; }
+  for (;;) {
+    serviceWait(100, 0, MODE_FRAME);        // 期间跳页/重画请求也让 appLoop 去分派
+    if (gCmd.pending() || !modeFrame() || imgDue() || gCmd.imgNow) return;
   }
 }
 
@@ -455,8 +476,7 @@ void setup()
   // CFF 解析吃栈，ftInit 单独开一个大栈任务跑完再继续（loopTask 只有 8 KB）
   xTaskCreatePinnedToCore(ftBootTask, "ftinit", 40960, nullptr, 1, nullptr, 1);
   while (!ftBootDone) delay(10);
-  cfgLoad();
-  cfgFromSd();                    // /config.json overrides NVS when present
+  cfgLoad();                      // 唯一来源：卡上的 /config.json（没有就用编译默认值）
   gQuoteOk = quoteDrawable;       // reject verse whose glyphs aren't baked
   xTaskCreatePinnedToCore(wdTask, "wd", 3072, nullptr, 1, nullptr, 0);
   beat();
@@ -474,7 +494,7 @@ void setup()
   if (!wifiJoin(25)) {
     ledRaw(26, 0, 0);
     canvasClear(CW);
-    drawText(400, 170, "WiFi 连接失败", F34, CB, 1);
+    drawText(400, 170, "WiFi 连接失败", F30, CB, 1);
     drawText(400, 230, "请检查热点名与密码", F22, CB, 1);
     panelShowBW();
     // stay here and keep retrying; sending 'R' over USB clears the stored config
@@ -512,23 +532,23 @@ static void appLoop()
 
   webApplyPending();                        // 网页改城市 / 倒计时的请求，在这里落地
 
+  // 请求统一落地：跳页 / 重画 就是原来的 skipWait 那两种用法
+  if (gCmd.jump) {
+    int n = gCmd.jump - 1;
+    gCmd.jump = 0;
+    if (n >= 0 && n < PAGE_COUNT) page = n;
+    dropPrefetch();
+  }
+  if (gCmd.redraw) { gCmd.redraw = false; dropPrefetch(); }
+
   // 刚切换过显示模式：整屏三色全刷一次，把上一个模式留下的残影（尤其 24 档灰的深墨）擦干净。
   // 切到相框时这里不用刷——出图第一步本身就是同一条 panelShowColor 全刷，重复一次白等 26 s。
   bool flushDone = false;
-  if (gModeFlush) {
-    gModeFlush = false;
-    skipWait = false;                      // 这次切换自带的“让位”请求由下面的全刷/出图接管，别留到后面多推一张
-    if (!(cfg.imgOn && !cfg.infoOn)) {
-      gLedPaused = true;
-      canvasClear(CW);
-      uint32_t tf = millis();
-      gModeFlushing = true;
-      panelShowColor();
-      gModeFlushing = false;
-      gLedPaused = false;
+  if (gCmd.modeFlush) {
+    gCmd.modeFlush = false;
+    if (modeInfo()) {
+      fullFlush("mode switch");
       flushDone = true;
-      Serial.printf("mode switch: tri-colour full flush %lums\n", (unsigned long)(millis() - tf));
-      beat();
     }
   }
 
@@ -540,19 +560,19 @@ static void appLoop()
 
   // ---------------------------------------------------------------- 模式一：电子相框
   // 屏上一直是一张照片：出图 → 定格 → 到点换下一张，全程不回信息页。
-  if (cfg.imgOn && !cfg.infoOn) {
-    // 屏上不是照片（刚开机 / 刚从信息模式切过来 / 这张被清掉了）就立刻出一张；
-    // 只靠 imgDue() 会出问题：开机 gImgAt=0，得干等满一个换图间隔才肯出第一张。
-    if (gPageVis != PAGE_IMG || imgDue() || gImgNow) {
-      gImgNow = false;                       // 这次“现在就出一张”的请求在这里消费掉
-      skipWait = false;                      // 残留的让位请求别把刚出的这张立刻打断、白推第二遍
+  if (modeFrame()) {
+    // 屏上不是照片（刚开机 / 刚从信息轮播切过来 / 这张被清掉了）就立刻出一张；
+    // “网页点了就要这一张”走 gCmd.imgNow，不再靠把换图计时清零伪造到期。
+    if (gPageVis != PAGE_IMG || imgDue() || gCmd.imgNow) {
+      gCmd.imgNow = false;                   // 这次“现在就出一张”的请求在这里消费掉
+      gCmd.jump = 0;                         // 已经按点播出过了，别再让 appLoop 二次分派
       showImageOnce();
       ledPulseWhite(120);
       beat();
       webShotTake();
       // 推图的 53 s 里可能已经被切到信息模式：那就别再把 page 指回图片页，
       // 否则下面「网页点播」那段会把同一张图再推一遍（白等 53 s）。
-      if (cfg.imgOn && !cfg.infoOn) {
+      if (modeFrame()) {
         page = PAGE_IMG;                     // 停在图片页上：快照接口给 400x240 的灰图预览
         frameHold();
       }
@@ -564,8 +584,7 @@ static void appLoop()
   }
 
   // ---------------------------------------------------------------- 模式二：信息轮播
-  // resolveMode 保证两个开关不会同时开，所以这里只会是 infoOn = true。
-  // （手改 /config.json 想插播的话，cfgPageModeFix 会把它归一到信息轮播。）
+  // cfg.mode 只有一个真相，走到这里必然是信息轮播，不存在“两个开关都开”的第三种状态。
 
   // 网页点播（/api/page?n=7）：出这一张，然后从第一页继续轮播
   if (page == PAGE_IMG) {
@@ -638,44 +657,48 @@ static void appLoop()
     localtime_r(&tt, &now);
     gClockMin = now.tm_hour * 60 + now.tm_min;
   }
-  const int PRE_LEAD = 60;
-  int secs = cfg.turn;
+  bool jumped = stayInfoPage(e);
+
+  if (!jumped) {                 // a jump already selected the page to show next
+    bool wrap = false;
+    int nx = pageNext(page, &wrap);
+    page = nx;                   // 不用 page++ 再兜底，避免页号越界
+    if (wrap) fullFlush("wrap"); // 一圈走完：一次三色全刷把累积的鬼影擦掉
+  }
+  beat();
+}
+
+// 信息页停 turn 秒：等的时候每秒补一次网、对齐整分钟刷时钟、翻页前 PRE_LEAD 烤下一页。
+// 返回 true = 网页跳页了（下一页由 appLoop 按 gCmd 分派）。
+static bool stayInfoPage(Env& e)
+{
+  const uint32_t stayMs = (uint32_t)cfg.turn * 1000UL;
+  const uint32_t tStay = millis();
   bool jumped = false, preDone = false;
-  for (int s = 0; s < secs; s++) {
+  for (;;) {
+    if (gCmd.pending()) { jumped = true; break; }
+    if (!modeInfo()) break;                       // 被切成相框：别烤了，交给 appLoop 出图
+    uint32_t waited = millis() - tStay;
+    if (waited >= stayMs) break;
     delay(1000);
-    beat();
-    pollSerial();
-    webApplyPending();                 // 停在某一页时也立刻生效，不用等这一页轮完
-    webShotTake();
-    if (skipWait) { skipWait = false; jumped = true; break; }
+    svcTick();
     if (WiFi.status() != WL_CONNECTED && !WiFi.isConnected()) wifiJoin(5);
-    {                                            // 分钟一变就刷，对齐整分钟（原来 60 s 盲刷会落后近一分钟）
+    {                                             // 分钟一变就刷，对齐整分钟（60 s 盲刷会落后近一分钟）
       time_t tt = time(nullptr);
       struct tm now;
       localtime_r(&tt, &now);
       int mm = now.tm_hour * 60 + now.tm_min;
       if (mm != gClockMin) { clockTick(now); beat(); }
     }
-    int remain = secs - s - 1;                 // 这一秒过完还剩几秒
-    if (!preDone && remain <= PRE_LEAD) {      // 到点：把下一页整张画进 planeAlt
+    int remain = (int)((stayMs - (millis() - tStay)) / 1000);
+    if (!preDone && remain <= PRE_LEAD) {          // 到点：把下一页整张画进 planeAlt
       prefetchPage(e);
       preDone = true;
       beat();
     }
   }
-  if (!jumped && !preDone) prefetchPage(e);   // turn 比 60 s 还短时的兜底
-
-  if (!jumped) {                 // a jump already selected the page to show next
-    bool wrap = false;
-    int nx = pageNext(page, &wrap);
-    page = nx;                   // 不用 page++ 再兜底，避免页号越界
-    if (wrap) {                  // 一圈走完：一次三色全刷把累积的鬼影擦掉
-      canvasClear(CW);
-      panelShowColor();
-      beat();
-    }
-  }
-  beat();
+  if (!jumped && modeInfo() && !preDone) prefetchPage(e);   // turn 比 60 s 还短时的兜底
+  return jumped;
 }
 
 static void ftBootTask(void*)
