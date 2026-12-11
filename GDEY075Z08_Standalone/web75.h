@@ -123,14 +123,33 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
 .itn{font-size:11px;color:#666;padding:5px 6px 0;word-break:break-all;line-height:1.3}
 .itb{display:flex;gap:4px;padding:5px 6px 7px}
 .itb button{flex:1;padding:5px 4px!important;font-size:12px!important}
+.it{position:relative}
+.it.fx:after{content:'★';position:absolute;top:2px;right:7px;color:#c0392b;font-size:15px;text-shadow:0 0 3px #fff}
+/* 顶部任务条：切模式 / 推图这种几十秒的活儿，进度一直在最上面，不用猜 */
+#job{position:fixed;left:0;right:0;top:0;z-index:60;background:#1d1d1f;color:#fff;font-size:13px;
+ padding:9px 14px 0;transform:translateY(-120%);transition:transform .25s;box-shadow:0 2px 8px rgba(0,0,0,.18)}
+#job.on{transform:translateY(0)}
+#job .jt{display:block;padding-bottom:7px}
+#jobbar{display:block;height:3px;background:rgba(255,255,255,.22);border-radius:2px;overflow:hidden}
+#jobbar>s{display:block;height:100%;width:0;background:#8ee08a;transition:width .25s linear}
+body.busy .slow:not(.on){opacity:.4;pointer-events:none}   /* 当前模式那个按钮别跟着变灰 */
+#off{position:fixed;left:0;right:0;top:0;z-index:61;background:#c0392b;color:#fff;font-size:13px;
+ text-align:center;padding:7px;display:none}
+#off.on{display:block}
+/* 图片预览层：点缩略图先看，再决定推不推，免得手滑白等 53 秒 */
+#imgv{position:fixed;inset:0;background:rgba(10,10,12,.94);z-index:98;display:none;align-items:center;justify-content:center;padding:14px}
+#imgv.on{display:flex}
+#ivbox{background:#fff;border-radius:14px;padding:12px;max-width:520px;width:100%}
+#ivi{width:100%;border-radius:10px;display:block;background:#f2f2ee;border:1px solid #e6e6e0}
+#ivn{font-size:13px;color:#333;margin:10px 0 2px;word-break:break-all;text-align:center}
 </style></head><body>
 <h1>7.5″ 墨水屏 · 控制台</h1>
 
 <div class="card" id="modecard">
  <h2>显示模式<span class="small" id="modest" style="float:right">读取中…</span></h2>
  <div class="modebar">
-  <button class="mb on" id="mb-info" onclick="setMode('info')">信息轮播<span>六页信息自动翻</span></button>
-  <button class="mb" id="mb-frame" onclick="setMode('frame')">电子相框<span>一张照片定格</span></button>
+  <button class="mb on slow" id="mb-info" onclick="setMode('info')">信息轮播<span>六页信息自动翻</span></button>
+  <button class="mb slow" id="mb-frame" onclick="setMode('frame')">电子相框<span>一张照片定格</span></button>
  </div>
  <div id="opt-info">
   <label>每页停留 <b id="turnv">180</b> 秒</label>
@@ -147,7 +166,7 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
   </div>
   <div class="btnrow">
    <button class="btn" onclick="tabTo('im')">去图库选 / 固定</button>
-   <button class="btn" onclick="act('/api/cast?mode=frame&next=1','正在换下一张（约 55 秒）')">立即换一张</button>
+   <button class="btn slow" onclick="iNext()">立即换一张</button>
   </div>
   <div class="small" id="frlbl" style="margin-top:8px">—</div>
   <div class="hint">相框模式下屏上一直停着这张图，到点才换；换模式点上面那两个大按钮，随时切。</div>
@@ -218,7 +237,7 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
 <div id="p-scr" style="display:none">
  <div class="card"><h2>维护</h2>
   <div class="btnrow">
-   <button class="btn" onclick="act('/api/refresh','重画当前页')">重画当前页</button>
+   <button class="btn slow" onclick="redraw()">重画当前页</button>
    <button class="btn" onclick="act('/api/quote/clear','金句缓存已清')">清金句缓存</button>
    <button class="btn" onclick="act('/api/market?live=1','行情改为实时')">行情实时</button>
    <button class="btn" onclick="act('/api/market?live=0','行情回到缓存')">行情缓存</button>
@@ -279,7 +298,7 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
    <button class="btn" onclick="iUnfix()">取消固定</button>
   </div>
   <div id="iwall" class="iwall"></div>
-  <div class="hint">点缩略图 = 现在推这一张上屏（约 53 秒）；☆ = 固定（之后一直出这张，红框标记）；删 = 从卡上删掉。<br>
+  <div class="hint">点缩略图 = 看大图，再选「推上屏 / 固定 / 删除」；固定那张带红框和 ★。<br>
    相框模式下不固定就是每轮随机挑一张。</div>
  </div>
 </div>
@@ -304,6 +323,19 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
 </div>
 
 <div id="msg"></div>
+<div id="off">设备离线，正在重连…</div>
+<div id="job"><span class="jt" id="jobt">—</span><span id="jobbar"><s></s></span></div>
+<div id="imgv" onclick="if(event.target.id==='imgv')ivClose()"><div id="ivbox">
+ <img id="ivi" alt="图片预览">
+ <div id="ivn">—</div>
+ <div class="small" style="text-align:center;color:#8a8a85">上屏效果（160×96 缩略图放大）</div>
+ <div class="btnrow" style="justify-content:center;margin-top:10px">
+  <button class="btn primary slow" id="ivpush" onclick="ivPush()">推上屏</button>
+  <button class="btn" id="ivfix" onclick="ivFix()">固定</button>
+  <button class="btn" onclick="ivDel()">删除</button>
+  <button class="btn" onclick="ivClose()">关闭</button>
+ </div>
+</div></div>
 <div id="zoom" onclick="this.style.display='none'"><img id="zimg" alt="屏幕快照"></div>
 <script>
 var PAGES=['天气','日历','行情','倒计时','金句','热点','图片'];
@@ -312,10 +344,32 @@ var tab='st';
 function q(s){return document.querySelector(s)}
 function toast(t){var m=q('#msg');m.textContent=t;m.classList.add('on');clearTimeout(window._tt);window._tt=setTimeout(function(){m.classList.remove('on')},2600)}
 function act(u,t){fetch(u).then(function(r){return r.text()}).then(function(x){toast(t||x);setTimeout(poll,800)}).catch(function(e){toast('失败 '+e)})}
+// ---- 耗时任务（切模式 / 推图 / 重画）：顶部进度条 + 期间禁用所有慢按钮，防止连点排队
+var SLOW={t:0,dur:1,label:''},jobTimer=null;
+function slowOk(){if(SLOW.t>Date.now()){toast('还在忙：'+SLOW.label+'，等它跑完');return false}return true}
+function slowStart(sec,label){
+ SLOW.t=Date.now()+sec*1000;SLOW.dur=sec*1000;SLOW.label=label;
+ document.body.classList.add('busy');q('#job').classList.add('on');jobTick();
+ if(!jobTimer)jobTimer=setInterval(jobTick,250);
+}
+function jobTick(){
+ var left=SLOW.t-Date.now();
+ if(left<=0){slowEnd();return}
+ q('#jobt').textContent=SLOW.label+' · 还剩 '+Math.ceil(left/1000)+' 秒';
+ q('#jobbar').firstChild.style.width=((1-left/SLOW.dur)*100).toFixed(1)+'%';
+}
+function slowEnd(){
+ SLOW.t=0;SLOW.label='';
+ document.body.classList.remove('busy');q('#job').classList.remove('on');
+ if(jobTimer){clearInterval(jobTimer);jobTimer=null}
+ setTimeout(poll,400);
+}
 function tabTo(k){
  tab=k;var i,bs=q('#tabs').children;
  for(i=0;i<bs.length;i++)bs[i].className=(bs[i].getAttribute('data-k')===k?'on':'');
  ['st','wx','cd','scr','led','fs','im'].forEach(function(x){q('#p-'+x).style.display=(x===k?'block':'none')});
+ window.scrollTo(0,0);
+ if(k!=='im')THQ=[];                     // 离开图片页就把缩略图队列清掉，别占着设备那条单连接
  if(k==='st')shot();
  if(k==='fs')fsLoad();
  if(k==='im')imgLs();
@@ -328,18 +382,30 @@ function buildPages(){
  ['pgs'].forEach(function(id){
   var box=q('#'+id);if(box.childElementCount)return;
   PAGES.forEach(function(n,i){var b=document.createElement('button');b.setAttribute('data-n',i);b.textContent=n;
-   b.onclick=function(){act('/api/page?n='+(i+1),'跳到 '+n)};box.appendChild(b)});
+   b.onclick=function(){
+    if(i===6){if(!slowOk())return;slowStart(56,'推图');}   // 图片页 = 53 秒，别连点
+    act('/api/page?n='+(i+1),'跳到 '+n)};
+   box.appendChild(b)});
  });
  var cb=q('#colors');
  COLORS.forEach(function(c){var b=document.createElement('button');b.className='btn';b.textContent=c[1];
   b.onclick=function(){act('/api/led?color='+c[0],'灯：'+c[1])};cb.appendChild(b)});
 }
+var OFFN=0;
 function poll(){
+ if(document.hidden)return;                 // 页面在后台就不刷了，省设备那条单连接
  fetch('/api/state').then(function(r){return r.json()}).then(function(s){
+  OFFN=0;q('#off').classList.remove('on');
   render(s);
- }).catch(function(){q('#cards').innerHTML='<div class="kv"><i>连接</i><b>板子没响应</b></div>'});
+ }).catch(function(){
+  OFFN++;
+  q('#cards').innerHTML='<div class="kv"><i>连接</i><b>板子没响应'+(OFFN>1?'（'+OFFN+' 次）':'')+'</b></div>';
+  if(OFFN>=2)q('#off').classList.add('on');  // 连续两次失败才报离线，别为一次抖动弹红条
+ });
 }
 function render(s){
+ // 别处（或刷新页面之前）发起的全刷，也照样在顶上显示进度
+ if(s.fl&&!SLOW.label)slowStart(27,'整屏全刷');
  var isFrame=(Date.now()-MODEPEND<6000)?(MODE==='frame'):(s.info===0);
  q('#cards').innerHTML=
   card('显示模式',(isFrame?'电子相框':'信息轮播')+(s.fl?'　· 整屏全刷中':''))+
@@ -354,8 +420,10 @@ function render(s){
   card('自定义倒计时',s.cdn?(s.cdn+'　'+(s.cdd||'')):'元旦（未设置）')+
   card('SD 已用',gb(s.sdu)+' / '+gb(s.sdt));
  q('#wifist').textContent='当前 SSID：'+s.ssid+'　信号 '+s.rssi+' dBm';
+ q('#pgs').className='pgs'+(isFrame?' off':'');   // 相框模式下六页跳转没有意义，别让人白点
  var bs=document.querySelectorAll('.pgs button');
- for(var i=0;i<bs.length;i++)bs[i].className=(+bs[i].getAttribute('data-n')===s.page?'on':'');
+ for(var i=0;i<bs.length;i++){var n=+bs[i].getAttribute('data-n');
+  bs[i].className=(n===s.page?'on ':'')+(n===6?'slow':'');}
  // 顶部模式条 + 模式相关的控件
  applyMode(isFrame?'frame':'info');
  q('#modest').textContent=isFrame?('相框 · 每 '+Math.round(s.ieve/60)+' 分钟换一张')
@@ -625,17 +693,15 @@ function imgLs(tryN){
    else q('#ist').textContent='板子一直忙，等这页推完再点刷新';
    return}
   q('#istn').textContent=o.n+' 张';
+  FIXN=o.fix||'';
   q('#ist').textContent='/img 共 '+o.n+' 张 · '+sz(o.used);
   q('#fixlbl').textContent=o.fix?('当前：固定 '+o.fix):'当前：随机';
   var h='';o.items.forEach(function(x,i){
    x._i=i;
    h+='<div class="it'+(o.fix===x.n?' fx':'')+'" id="it_'+i+'">'
-     +'<div class="itph" onclick="iShow(\''+x.n+'\')"><span>…</span></div>'
+     +'<div class="itph" onclick="ivOpen(\''+x.n+'\',this)"><span>…</span></div>'
      +'<div class="itn">'+x.n+'</div>'
-     +'<div class="itb">'
-     +'<button class="btn" onclick="iFix(\''+x.n+'\')">'+(o.fix===x.n?'★':'☆')+'</button>'
-     +'<button class="btn" onclick="iDel(\''+x.n+'\')">删</button>'
-     +'</div></div>';
+     +'</div>';
   });
   q('#iwall').innerHTML=h||'<div class="small" style="padding:8px 0">卡上还没有图</div>';
   thLoad(o.items);
@@ -662,24 +728,62 @@ function thStep(){
   if(box)box.innerHTML='<span>读不到</span>';done()};
  go();
 }
+// 推一张图上屏（53 s）——只从预览层里点，别让缩略图一碰就把屏占掉
 function iShow(n){
- toast('正在推 '+n+'（约 53 秒）');
- fetch('/api/page?n=7&img='+encodeURIComponent(n)).then(function(){setTimeout(poll,600)}).catch(function(){toast('跳页失败')});
+ if(!slowOk())return;
+ slowStart(56,'推图 '+n);
+ tabTo('st');                            // 跳到状态页，能直接看它上屏
+ fetch('/api/page?n=7&img='+encodeURIComponent(n)).then(function(){setTimeout(poll,600)})
+  .catch(function(){toast('跳页失败');slowEnd()});
 }
+// ---- 图片预览层：点缩略图先看大图，再决定推 / 固定 / 删
+var IV={n:'',fix:''},FIXN='';
+function ivOpen(n,el){
+ IV.n=n;IV.fix=FIXN;
+ // 缩略图墙上已经拉下来的那张直接复用，点开就是图，不用再排到设备那条单连接后面等
+ var im=el&&el.querySelector?el.querySelector('img'):null;
+ q('#ivi').src=(im&&im.getAttribute('src'))?im.getAttribute('src'):('/api/thumb?name='+encodeURIComponent(n)+'&v='+Date.now());
+ q('#ivn').textContent=n;
+ q('#ivfix').textContent=(IV.fix===n)?'取消固定':'固定这张';
+ q('#imgv').classList.add('on');
+}
+function ivClose(){q('#imgv').classList.remove('on');IV={n:'',fix:''}}
+function ivPush(){var n=IV.n;ivClose();if(n)iShow(n)}
+function ivFix(){
+ var n=IV.n;if(!n)return;
+ if(IV.fix===n){iUnfix();}else{iFix(n);}
+ setTimeout(ivClose,200);
+}
+function ivDel(){var n=IV.n;ivClose();if(n)iDel(n)}
 // ---- 显示模式：两个大按钮，互斥，点了立刻切（固件那边 1 秒内响应）
 var MODE='info', MODEPEND=0;   // MODEPEND：刚点完的 6 秒内不拿旧状态覆盖界面（3 s 轮询会有回包竞态）
 function setMode(m){
  if(m===MODE){return}
+ if(!slowOk())return;
  MODE=m;MODEPEND=Date.now();applyMode();
- toast(m==='info'?'切到信息轮播：先整屏全刷（约 26 秒）再出首页':'切到电子相框：全刷 + 出图（约 55 秒）');
+ slowStart(m==='info'?36:58,m==='info'?'切到信息轮播：整屏全刷':'切到电子相框：全刷 + 出图');
+ tabTo('st');
  fetch('/api/cast?mode='+m).then(function(r){return r.text()}).then(function(t){
   setTimeout(poll,1200);
- }).catch(function(){toast('切换失败');MODEPEND=0;poll()});
+ }).catch(function(){toast('切换失败');MODEPEND=0;slowEnd();poll()});
 }
-function applyMode(s){
+// 相框模式立刻换一张
+function iNext(){
+ if(!slowOk())return;
+ slowStart(56,'换下一张');
+ act('/api/cast?mode=frame&next=1','');
+}
+// 维护页重画当前页（最多要 28 s）
+function redraw(){
+ if(MODE==='frame'){toast('相框模式没有信息页可重画，用「立即换一张」');return}
+ if(!slowOk())return;
+ slowStart(32,'重画当前页');
+ act('/api/refresh','');
+}
+ function applyMode(s){
  var m=s||MODE;MODE=m;
- q('#mb-info').className='mb'+(m==='info'?' on':'');
- q('#mb-frame').className='mb'+(m==='frame'?' on':'');
+ q('#mb-info').className='mb slow'+(m==='info'?' on':'');
+ q('#mb-frame').className='mb slow'+(m==='frame'?' on':'');
  q('#opt-info').style.display=(m==='info'?'block':'none');
  q('#opt-frame').style.display=(m==='frame'?'block':'none');
 }
@@ -732,7 +836,12 @@ q('#bright').oninput=function(){q('#brightv').textContent=this.value};
 q('#bright').onchange=function(){act('/api/led?bright='+this.value,'亮度 '+this.value)};
 buildPages();buildPicks();paintMask(63);applyMode('info');poll();
 setInterval(poll,3000);
-setInterval(function(){if(tab==='st')shot()},10000);
+document.addEventListener('visibilitychange',function(){if(!document.hidden)poll()});   // 切回来立刻取一次最新状态
+document.addEventListener('keydown',function(e){                                        // Esc 关掉两个遮罩
+ if(e.key==='Escape'){q('#imgv').classList.remove('on');q('#zoom').style.display='none';}
+});
+// 状态页预览 10 秒一刷；设备在忙（全刷 / 推图）或页面在后台时不刷，省得跟重活抢那张单连接
+setInterval(function(){if(tab==='st'&&!document.hidden&&!(SLOW.t>Date.now()))shot()},10000);
 </script></body></html>)html";
 
 // ---------------------------------------------------------------- BMP 输出
