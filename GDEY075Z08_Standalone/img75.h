@@ -29,9 +29,8 @@ static uint8_t  gImgMap[256];        // 8 位灰度 → 级号
 static String   gImgLast;            // 上一轮出过哪张，避免连着重复
 // 调试用：/api/page?n=7&img=xxx.bmp 强制出指定那张，空/0 取消
 char gImgForce[32] = {0};
-// 是否把图片页插进轮播：默认 0 = 只点播（/api/page?n=7），轮播只跑六页信息页。
-// 想让它常驻当背景就置 1（配合 gImgForce 固定某张）。RAM 里存，重启回默认。
-bool gImgCast = false;
+// 图片轮播的开关和间隔在 cfg（config75.h）：cfg.imgOn / cfg.imgEvery。
+// 信息轮播和图片轮播是两套独立节拍，图片到点插一张，插完回信息页继续。
 
 // ---------------------------------------------------------------- 内存
 static bool imgAlloc()
@@ -225,9 +224,10 @@ bool imgPageShow()
 {
   if (!imgAlloc()) return false;
   String nm;
+  bool forced = false;
   if (gImgForce[0]) {
     String f = String(gImgForce);
-    if (SD.exists(String(IMG_DIR) + "/" + f)) nm = f;
+    if (SD.exists(String(IMG_DIR) + "/" + f)) { nm = f; forced = true; }
     else { Serial.printf("img: force %s 不存在，回退随机\n", gImgForce); gImgForce[0] = 0; }
   }
   if (!nm.length()) nm = imgPick();
@@ -244,13 +244,15 @@ bool imgPageShow()
   String path = String(IMG_DIR) + "/" + nm;
   uint32_t t0 = millis();
   if (!imgLoad(path)) {
-    // 偶发失败（读卡被打断 / 目录没枚举出来）时重试，别一失败就出"没有图片"的提示页
+    // 偶发失败（读卡被打断 / 目录没枚举出来）时重试，别一失败就出"没有图片"的提示页。
+    // 网页点了“就要这一张”时必须死磕这张：以前第 2 次重试会改随机，
+    // 于是人点了 A，屏上出来 B，还以为是点播没生效。
     bool ok = false;
     for (int t = 0; t < 3 && !ok; t++) {
       Serial.printf("img: load fail %s (try %d)\n", path.c_str(), t + 1);
       if (t == 0) { delay(250); }
       else { imgRemount(); delay(250); }
-      String n2 = (t == 0) ? nm : imgPick();
+      String n2 = (forced || t == 0) ? nm : imgPick();
       if (!n2.length()) continue;
       nm = n2;
       path = String(IMG_DIR) + "/" + nm;
@@ -258,6 +260,7 @@ bool imgPageShow()
     }
     if (!ok) { Serial.println("img: 三次都没读成，出提示页"); return false; }
   }
+  gImgLast = nm;                          // 屏上就是这张：网页的 cur / 随机去重都靠它
   uint32_t tLoad = millis() - t0;
   beat();
 

@@ -292,6 +292,10 @@ static int pageAfter(int p) { bool w; return pageNext(p, &w); }
 // 信息页按 cfg.turn 走自己的页码，图片按 cfg.imgEvery 到点插一张。
 // 两套计时互不影响：插完图回到被打断的那一页继续停，页码不动。
 static uint32_t gImgAt = 0;              // 上一次出图（或开机）的时刻
+// “现在就要出一张”的一次性请求（网页点播 / 立即换一张 / 切到相框）。
+// 不能靠把 gImgAt 清零来伪造到期：millis() 还小的时候（开机不到一个间隔）那样算不出到期，
+// 点了就等于石沉大海，得等真的到点。
+volatile bool gImgNow = false;
 static const uint32_t IMG_HOLD = 15000;  // 图推完后停多久再回信息页
 
 static bool imgDue()
@@ -339,7 +343,7 @@ static bool holdImage()
 // 电子相框：屏上就停这张图（墨水屏不掉电），等到下次该换图 / 网页要求换 / 切模式才走
 static void frameHold()
 {
-  while (cfg.imgOn && !cfg.infoOn && !imgDue()) {
+  while (cfg.imgOn && !cfg.infoOn && !imgDue() && !gImgNow) {
     delay(100);
     beat();
     pollSerial();
@@ -539,7 +543,8 @@ static void appLoop()
   if (cfg.imgOn && !cfg.infoOn) {
     // 屏上不是照片（刚开机 / 刚从信息模式切过来 / 这张被清掉了）就立刻出一张；
     // 只靠 imgDue() 会出问题：开机 gImgAt=0，得干等满一个换图间隔才肯出第一张。
-    if (gPageVis != PAGE_IMG || imgDue()) {
+    if (gPageVis != PAGE_IMG || imgDue() || gImgNow) {
+      gImgNow = false;                       // 这次“现在就出一张”的请求在这里消费掉
       skipWait = false;                      // 残留的让位请求别把刚出的这张立刻打断、白推第二遍
       showImageOnce();
       ledPulseWhite(120);

@@ -130,6 +130,9 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
 .itb{display:flex;gap:4px;padding:5px 6px 7px}
 .itb button{flex:1;padding:5px 4px!important;font-size:12px!important}
 .it{position:relative}
+.it.cur{box-shadow:inset 0 0 0 2px #2f8f4e}
+.it.cur:before{content:'屏上';position:absolute;top:2px;left:7px;z-index:2;background:#2f8f4e;color:#fff;
+ font-size:11px;line-height:1.5;padding:0 5px;border-radius:6px}
 .it.fx:after{content:'★';position:absolute;top:2px;right:7px;color:#c0392b;font-size:15px;text-shadow:0 0 3px #fff}
 /* 顶部任务条：切模式 / 推图这种几十秒的活儿，进度一直在最上面，不用猜 */
 #job{position:fixed;left:0;right:0;top:0;z-index:60;background:#1d1d1f;color:#fff;font-size:13px;
@@ -305,8 +308,7 @@ body.busy .slow:not(.on){opacity:.4;pointer-events:none}   /* 当前模式那个
    <button class="btn" onclick="iUnfix()">取消固定</button>
   </div>
   <div id="iwall" class="iwall"></div>
-  <div class="hint">点缩略图 = 看大图，再选「推上屏 / 固定 / 删除」；固定那张带红框和 ★。<br>
-   相框模式下不固定就是每轮随机挑一张。</div>
+  <div class="hint">点缩略图 = 看大图，再选「推上屏 / 固定 / 删除」。绿框「屏上」= 此刻屏上那张；红框 ★ = 固定的那张（固定 = 以后每轮都出它，不固定就是随机挑）。</div>
  </div>
 </div>
 
@@ -335,7 +337,7 @@ body.busy .slow:not(.on){opacity:.4;pointer-events:none}   /* 当前模式那个
 <div id="imgv" onclick="if(event.target.id==='imgv')ivClose()"><div id="ivbox">
  <img id="ivi" alt="图片预览">
  <div id="ivn">—</div>
- <div class="small" style="text-align:center;color:#8a8a85">上屏效果（160×96 缩略图放大）</div>
+ <div class="small" id="ivhint" style="text-align:center;color:#8a8a85">上屏效果（160×96 缩略图放大）· 推一张约 53 秒</div>
  <div class="btnrow" style="justify-content:center;margin-top:10px">
   <button class="btn primary slow" id="ivpush" onclick="ivPush()">推上屏</button>
   <button class="btn" id="ivfix" onclick="ivFix()">固定</button>
@@ -370,7 +372,8 @@ function slowEnd(){
  SLOW.t=0;SLOW.label='';
  document.body.classList.remove('busy');q('#job').classList.remove('on');
  if(jobTimer){clearInterval(jobTimer);jobTimer=null}
- setTimeout(poll,400);
+ // 活儿干完立刻让界面跟上：状态页重抓一帧、图片页重新标“屏上”，别让人再等一轮轮询
+ setTimeout(function(){poll();if(tab==='st')shot();if(tab==='im')imgLs()},400);
 }
 function tabTo(k){
  tab=k;var i,bs=q('#tabs').children;
@@ -389,10 +392,14 @@ function gb(b){return (b/1073741824).toFixed(1)+' GB'}
 function buildPages(){
  ['pgs'].forEach(function(id){
   var box=q('#'+id);if(box.childElementCount)return;
-  PAGES.forEach(function(n,i){var b=document.createElement('button');b.setAttribute('data-n',i);b.textContent=n;
-   b.onclick=function(){
-    if(i===6){if(!slowOk())return;slowStart(56,'推图');}   // 图片页 = 53 秒，别连点
-    act('/api/page?n='+(i+1),'跳到 '+n)};
+  PAGES.forEach(function(n,i){var b=document.createElement('button');b.setAttribute('data-n',i);
+   if(i===6){                               // 图片不是“第 7 页”，它就是另一个模式，别当成跳页
+    b.textContent='看照片';
+    b.onclick=function(){setMode('frame')};
+   } else {
+    b.textContent=n;
+    b.onclick=function(){act('/api/page?n='+(i+1),'跳到 '+n)};
+   }
    box.appendChild(b)});
  });
  var cb=q('#colors');
@@ -417,7 +424,7 @@ function render(s){
  var isFrame=(Date.now()-MODEPEND<6000)?(MODE==='frame'):(s.info===0);
  q('#cards').innerHTML=
   card('显示模式',(isFrame?'电子相框':'信息轮播')+(s.fl?'　· 整屏全刷中':''))+
-  card('当前页',PAGES[s.page]+'　'+(s.page+1)+'/'+PAGES.length)+
+  card('当前页',(s.page===6?'照片（相框模式）':PAGES[s.page]+'　'+(s.page+1)+'/'+PAGES.length))+
   card('网络',s.ssid+' · '+s.rssi+' dBm')+
   card('IP',s.ip)+
   card(isFrame?'换图间隔':'翻页间隔',isFrame?(Math.round(s.ieve/60)+' 分钟'):(s.turn+' 秒'))+
@@ -676,7 +683,10 @@ function iUpload(){
  iBusy=true;
  var i=0,tryN=0;
  function step(){
-  if(i>=IMGS.length){iBusy=false;q('#ilab').textContent='全部完成';q('#ibar').style.width='100%';toast('上传完成');setTimeout(imgLs,600);return}
+  if(i>=IMGS.length){iBusy=false;q('#ilab').textContent='全部完成';q('#ibar').style.width='100%';
+   var bad=IMGS.filter(function(x){return !x.ok});
+   toast(bad.length?('传完，还有 '+bad.length+' 张没成功'):'已上传 '+IMGS.length+' 张 · 点缩略图看大图或推上屏');
+   IMGS=bad;iRender();setTimeout(imgLs,600);return}
   var it=IMGS[i];
   if(!it.g){i++;setTimeout(step,0);return}
   q('#ilab').textContent='上传 '+(i+1)+'/'+IMGS.length+' · '+it.name;
@@ -701,12 +711,12 @@ function imgLs(tryN){
    else q('#ist').textContent='板子一直忙，等这页推完再点刷新';
    return}
   q('#istn').textContent=o.n+' 张';
-  FIXN=o.fix||'';
+  FIXN=o.fix||'';CURN=o.cur||'';
   q('#ist').textContent='/img 共 '+o.n+' 张 · '+sz(o.used);
-  q('#fixlbl').textContent=o.fix?('当前：固定 '+o.fix):'当前：随机';
+  q('#fixlbl').textContent=(o.fix?('当前：固定 '+o.fix):'当前：随机')+(o.cur?('　·　屏上 '+o.cur):'');
   var h='';o.items.forEach(function(x,i){
    x._i=i;
-   h+='<div class="it'+(o.fix===x.n?' fx':'')+'" id="it_'+i+'">'
+   h+='<div class="it'+(o.fix===x.n?' fx':'')+(o.cur===x.n?' cur':'')+'" id="it_'+i+'">'
      +'<div class="itph" onclick="ivOpen(\''+x.n+'\',this)"><span>…</span></div>'
      +'<div class="itn">'+x.n+'</div>'
      +'</div>';
@@ -739,20 +749,25 @@ function thStep(){
 // 推一张图上屏（53 s）——只从预览层里点，别让缩略图一碰就把屏占掉
 function iShow(n){
  if(!slowOk())return;
- slowStart(56,'推图 '+n);
+ slowStart(56,(MODE==='frame'?'换成 ':'推图 ')+n);
  tabTo('st');                            // 跳到状态页，能直接看它上屏
  fetch('/api/page?n=7&img='+encodeURIComponent(n)).then(function(){setTimeout(poll,600)})
   .catch(function(){toast('跳页失败');slowEnd()});
 }
 // ---- 图片预览层：点缩略图先看大图，再决定推 / 固定 / 删
-var IV={n:'',fix:''},FIXN='';
+var IV={n:'',fix:''},FIXN='',CURN='';
 function ivOpen(n,el){
  IV.n=n;IV.fix=FIXN;
  // 缩略图墙上已经拉下来的那张直接复用，点开就是图，不用再排到设备那条单连接后面等
  var im=el&&el.querySelector?el.querySelector('img'):null;
  q('#ivi').src=(im&&im.getAttribute('src'))?im.getAttribute('src'):('/api/thumb?name='+encodeURIComponent(n)+'&v='+Date.now());
- q('#ivn').textContent=n;
+ q('#ivn').textContent=n+(n===CURN?'　（正在屏上）':'');
  q('#ivfix').textContent=(IV.fix===n)?'取消固定':'固定这张';
+ // 相框模式点“推上屏”其实就是立刻换成这张，用词跟着模式走
+ q('#ivpush').textContent=(MODE==='frame')?'现在换成这张':'推上屏';
+ q('#ivhint').textContent=(MODE==='frame')
+  ?'「现在换成这张」只换这一次；以后每轮都要它，就点「固定这张」'
+  :'上屏效果（160×96 缩略图放大）· 推一张约 53 秒';
  q('#imgv').classList.add('on');
 }
 function ivClose(){q('#imgv').classList.remove('on');IV={n:'',fix:''}}
@@ -1295,8 +1310,11 @@ static void webImgPrepare()
   }
   String fix = String(gImgForce);                     // 当前固定显示的那张，空 = 随机
   fix.replace("\"", "_"); fix.replace("\\", "_");
+  // 屏上此刻是哪张（只有停在图片页时才有意义）；网页拿它给墙上那张打“屏上”标
+  String cur = (gPageVis == PAGE_IMG) ? gImgLast : String("");
+  cur.replace("\"", "_"); cur.replace("\\", "_");
   String o = "{\"n\":" + String(n) + ",\"used\":" + String((unsigned long long)sum) +
-             ",\"fix\":\"" + fix + "\",\"cast\":" + String(cfg.imgOn ? 1 : 0) +
+             ",\"fix\":\"" + fix + "\",\"cur\":\"" + cur + "\",\"cast\":" + String(cfg.imgOn ? 1 : 0) +
              ",\"every\":" + String((unsigned)cfg.imgEvery) +
              ",\"items\":[" + items + "]}";
   snprintf(gImgJson, sizeof(gImgJson), "%s", o.c_str());
@@ -1366,7 +1384,7 @@ static void handleCast()
     cfg.infoOn = !frame;
     cfg.imgOn  =  frame;
     if (frame) {
-      gImgAt = 0;                        // 立刻出一张，别让人等满一个间隔
+      gImgNow = true;                    // 立刻出一张，别让人等满一个间隔
       if (web.hasArg("next")) gImgForce[0] = 0;
       page = PAGE_IMG;
     } else {
@@ -1383,7 +1401,7 @@ static void handleCast()
     if (web.hasArg("img") || web.hasArg("on")) {
       String v = web.hasArg("img") ? web.arg("img") : web.arg("on");
       bool on = v.toInt() != 0;
-      if (on) { cfg.imgOn = true; cfg.infoOn = false; gImgAt = 0; page = PAGE_IMG; }
+      if (on) { cfg.imgOn = true; cfg.infoOn = false; gImgNow = true; page = PAGE_IMG; }
       changed = true;
     }
   }
@@ -1674,6 +1692,11 @@ static void handlePage()
   }
   page = n - 1;
   skipWait = true;
+  // 相框模式（appLoop 的模式一分支）平时只认 imgDue()，不看 page / gImgForce：
+  // 点播一张图就等于“现在就要出一张”，用 gImgNow 显式通知它一次。
+  // （不要用 gImgAt = 0 伪造到期：那要 millis() 大于一个 img_every 才成立，
+  //  开机不足 10 分钟时点了没有任何反应。）
+  if (cfg.imgOn && !cfg.infoOn) gImgNow = true;
   char buf[40];
   snprintf(buf, sizeof(buf), "jump -> %s", PAGE_NAMES[page]);
   web.send(200, "text/plain", buf);
