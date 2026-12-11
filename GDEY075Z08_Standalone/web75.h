@@ -59,7 +59,13 @@ h1{font-size:18px;margin:0 0 10px}
 .kv i{display:block;font-size:12px;color:#8a8a85;font-style:normal;margin-bottom:2px}
 .kv b{font-size:14px;font-weight:600;word-break:break-all}
 /* 预览缩到 340 宽，点一下放大到全屏 */
+#shotwrap{position:relative;width:100%;max-width:300px;margin:0 auto}
 #shot{display:block;width:100%;max-width:300px;margin:0 auto;border:1px solid #e2e2dd;border-radius:10px;background:#fff;cursor:zoom-in}
+/* 设备忙（全刷 / 出图）时预览是一张白纸，盖一层说明，别让人以为坏了 */
+#shotmask{position:absolute;inset:0;border-radius:10px;background:rgba(255,255,255,.9);display:none;
+ align-items:center;justify-content:center;text-align:center;padding:14px;font-size:13px;color:#555;line-height:1.6}
+#shotmask b{display:block;font-size:14px;color:#1d1d1f;margin-bottom:2px}
+body.busy #shotmask{display:flex}
 #shotcard{display:flex;flex-direction:column}
 #zoom{position:fixed;inset:0;background:rgba(12,12,14,.94);z-index:99;display:none;align-items:center;justify-content:center;padding:10px;cursor:zoom-out}
 #zoom img{max-width:100%;max-height:100%;border-radius:8px}
@@ -186,7 +192,8 @@ body.busy .slow:not(.on){opacity:.4;pointer-events:none}   /* 当前模式那个
 <div id="p-st">
  <div class="top">
   <div class="card" id="shotcard"><h2>屏幕实时预览<span class="small" style="float:right">10 秒刷新</span></h2>
-   <img id="shot" src="/api/shot?t=0" alt="屏幕快照">
+   <div id="shotwrap"><img id="shot" src="/api/shot?t=0" alt="屏幕快照">
+    <div id="shotmask"><div><b id="shotmsk">全刷 / 出图</b><br>画面稍后自动更新</div></div></div>
    <div class="hint" style="text-align:center;margin-top:6px">点图片放大</div>
    <div class="pgs" id="pgs"></div>
   </div>
@@ -349,6 +356,7 @@ var SLOW={t:0,dur:1,label:''},jobTimer=null;
 function slowOk(){if(SLOW.t>Date.now()){toast('还在忙：'+SLOW.label+'，等它跑完');return false}return true}
 function slowStart(sec,label){
  SLOW.t=Date.now()+sec*1000;SLOW.dur=sec*1000;SLOW.label=label;
+ if(q('#shotmsk'))q('#shotmsk').textContent=label;
  document.body.classList.add('busy');q('#job').classList.add('on');jobTick();
  if(!jobTimer)jobTimer=setInterval(jobTick,250);
 }
