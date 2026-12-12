@@ -1,7 +1,7 @@
-// img75.h — SD 图片页：从 /img 里随机取一张 800x480 BMP，用定版 24 档（定 TP 标定）
-// 单相位 LUT 把它推上屏。刷新顺序和 PC 端 photo_gray24.py 完全一致：
-//   三色 OTP 全刷清场 ~26 s（同时清残影）→ 由浅往深 24 遍（TP 2 … 150）
-// 每一轮轮播只出一张，且不会和上一轮重复。
+// img75.h — SD 图片页：从 /img 里随机取一张 800x480 BMP，用 20 档累积小脉冲推上屏。
+// 顺序和 PC 端 photo_gray20.py 一致：
+//   三色 OTP 全刷清场 ~26 s（同时清残影）→ 20 轮短脉冲叠加，第 j 轮只在"至少要 j 档深"的像素上再推一遍。
+// 每轮固定 2 帧（最后 3 轮 1 帧把黑端切细）；单次长脉冲会在档位交界留白线，累积小脉冲不会。
 //
 // SD 卡目录约定：/img/xxx.bmp，800x480，8 位灰度或 24 位真彩（PC 端 make_sdimg.py 负责转换）
 #pragma once
@@ -14,18 +14,22 @@
 #define IMG_W SCR_W
 #define IMG_H SCR_H
 
-// 定版 24 档：第 i 级（i=0 最深 … i=23 最浅）对应的 TP，与 PC 表一字不差
-static const uint8_t IMG_TP[24] = {150, 67, 37, 32, 28, 26, 23, 21, 19, 18, 17, 16,
-                                   15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 2};
-// 各级实测反射率；第 24 级 = 纸白（不驱动）
-static const float IMG_REF[25] = {0.209f, 0.241f, 0.271f, 0.303f, 0.343f, 0.370f, 0.404f, 0.425f,
-                                  0.466f, 0.504f, 0.541f, 0.564f, 0.586f, 0.609f, 0.626f, 0.643f,
-                                  0.718f, 0.740f, 0.762f, 0.800f, 0.834f, 0.873f, 0.921f, 0.952f,
-                                  1.000f};
+// 20 档：第 i 级（i=0 最深 … i=19 最浅）的反射率，第 20 级 = 纸白（不驱动）。
+// 由实测亮度表 22.9 24.2 25.5 26.8 35 … 158 + 纸白 169 按 0.209+(B-50)*0.00589 反算，
+// 和 PC 端 photo_gray20.py 的 REF 表一字不差。
+static const int IMG_NLV = 20;
+static const float IMG_REF[21] = {0.0494f, 0.0570f, 0.0647f, 0.0724f, 0.1206f, 0.1689f, 0.2172f,
+                                  0.2655f, 0.3138f, 0.3621f, 0.4104f, 0.4587f, 0.5070f, 0.5553f,
+                                  0.6036f, 0.6519f, 0.7002f, 0.7485f, 0.7968f, 0.8451f, 0.9099f};
+// 每轮推几帧：前 17 轮 2 帧，最后 3 轮 1 帧（1 帧轮只掉约 1.3 灰，用来把黑端切细）
+static const uint8_t IMG_ROUNDS[20] = {2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1};
+// 暗部压黑强度：只对 L<0.5 段加 gamma，中点和高光不动（实测 1.2 时 p95 回到 185、p2 仍到 23）
+#define IMG_SHADOW 1.2f
 
-static uint8_t* gImgLv  = nullptr;   // 384000 字节：每像素的级号 0..24
-static uint8_t* gImgAcc = nullptr;   // 48000 字节：已下墨位图（new 平面用）
-static uint8_t* gImgNew = nullptr;   // 48000 字节：本遍 new 平面
+static uint8_t* gImgLv  = nullptr;   // 384000 字节：每像素的级号 0..20
+static uint8_t* gImgAll = nullptr;   // 48000 字节：最终要上墨的全部像素（new 平面，恒定）
+static uint8_t* gImgPush = nullptr;  // 48000 字节：本轮要推的像素
+static uint8_t* gImgOld = nullptr;   // 48000 字节：old 平面 = All & ~Push
 static String   gImgLast;            // 上一轮出过哪张，避免连着重复
 // 固定哪张是配置项（cfg.imgFix，落盘），这里不再存一份内存副本：
 // 原来 gImgForce 和它说的是同一件事，重启后内存那份就丢，网页还显示“已固定”。
@@ -34,11 +38,13 @@ static String   gImgLast;            // 上一轮出过哪张，避免连着重�
 static bool imgAlloc()
 {
   if (gImgLv) return true;
-  gImgLv  = (uint8_t*)heap_caps_malloc((size_t)IMG_W * IMG_H, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  gImgAcc = (uint8_t*)heap_caps_malloc(PLANE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  gImgNew = (uint8_t*)heap_caps_malloc(PLANE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if (!gImgLv || !gImgAcc || !gImgNew) {
-    Serial.printf("img: psram alloc FAIL (lv=%p acc=%p new=%p)\n", gImgLv, gImgAcc, gImgNew);
+  gImgLv   = (uint8_t*)heap_caps_malloc((size_t)IMG_W * IMG_H, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  gImgAll  = (uint8_t*)heap_caps_malloc(PLANE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  gImgPush = (uint8_t*)heap_caps_malloc(PLANE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  gImgOld  = (uint8_t*)heap_caps_malloc(PLANE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!gImgLv || !gImgAll || !gImgPush || !gImgOld) {
+    Serial.printf("img: psram alloc FAIL (lv=%p all=%p push=%p old=%p)\n",
+                  gImgLv, gImgAll, gImgPush, gImgOld);
     return false;
   }
   return true;
@@ -155,15 +161,15 @@ static bool imgLoad(const String& path)
   }
   f.close();
 
-  // 和 PC 端（match_shot.py / 老推图脚本）一字不差：2% 分位当黑点、99% 分位当白点，双端拉伸
+  // 和 PC 端一字不差：2% 分位当黑点、99% 分位当白点，双端拉伸 → 暗部 gamma → 按 20 档中点分档
   uint8_t map[256];
-  bmpLevelLut(hist, (uint32_t)IMG_W * IMG_H, IMG_REF, map);
+  bmpLevelLut(hist, (uint32_t)IMG_W * IMG_H, IMG_REF, IMG_NLV, IMG_SHADOW, map);
 
-  uint32_t nz[25] = {0};
+  uint32_t nz[21] = {0};
   for (size_t i = 0; i < (size_t)IMG_W * IMG_H; i++) gImgLv[i] = map[gImgLv[i]];
   for (size_t i = 0; i < (size_t)IMG_W * IMG_H; i++) nz[gImgLv[i]]++;
   Serial.printf("img: lv hist");
-  for (int i = 0; i < 25; i++) Serial.printf(" %lu", (unsigned long)nz[i]);
+  for (int i = 0; i < 21; i++) Serial.printf(" %lu", (unsigned long)nz[i]);
   Serial.println();
   return true;
 }
@@ -237,31 +243,56 @@ bool imgPageShow()
   beat();
   uint32_t tClear = millis() - t0 - tLoad;
 
-  // 由浅往深：第 23 级（TP2）先推，最后第 0 级（TP150）
-  memset(gImgAcc, 0, PLANE_BYTES);
+  // 由浅往深累积：20 轮，每轮只把"至少还要再深一档"的像素推一遍。
+  //   Push 初始 = 所有要上墨的像素（级号 < IMG_NLV）；
+  //   第 r 轮先把级号 = IMG_NLV-r+1 的像素踢出 Push，再推剩下的；
+  //   最浅的一档只被推第 1 轮（2 帧），最黑的一档 20 轮全推（37 帧）。
+  // arm all：new 平面恒为 Push 的超集（= All），没轮到本轮推的像素 old/new 都是 1，不驱动。
+  memset(gImgAll, 0, PLANE_BYTES);
+  for (int y = 0; y < IMG_H; y++) {
+    const uint8_t* lrow = gImgLv + (size_t)y * IMG_W;
+    uint8_t* arow = gImgAll + (size_t)y * ROW_B;
+    for (int xb = 0; xb < ROW_B; xb++) {
+      const uint8_t* p = lrow + xb * 8;
+      uint8_t m = 0;
+      if (p[0] < IMG_NLV) m |= 0x80;
+      if (p[1] < IMG_NLV) m |= 0x40;
+      if (p[2] < IMG_NLV) m |= 0x20;
+      if (p[3] < IMG_NLV) m |= 0x10;
+      if (p[4] < IMG_NLV) m |= 0x08;
+      if (p[5] < IMG_NLV) m |= 0x04;
+      if (p[6] < IMG_NLV) m |= 0x02;
+      if (p[7] < IMG_NLV) m |= 0x01;
+      arow[xb] = m;
+    }
+  }
+  memcpy(gImgPush, gImgAll, PLANE_BYTES);
+
   uint32_t tDrive0 = millis();
-  for (int k = 23; k >= 0; k--) {
-    uint8_t tp = IMG_TP[k];
+  for (int r = 1; r <= IMG_NLV; r++) {
+    const uint8_t drop = (uint8_t)(IMG_NLV - r + 1);          // 本轮踢出的级号（最浅先走）
     for (int y = 0; y < IMG_H; y++) {
       const uint8_t* lrow = gImgLv + (size_t)y * IMG_W;
-      const uint8_t* arow = gImgAcc + (size_t)y * ROW_B;
-      uint8_t* nrow = gImgNew + (size_t)y * ROW_B;
+      uint8_t* prow = gImgPush + (size_t)y * ROW_B;
+      uint8_t* orow = gImgOld + (size_t)y * ROW_B;
+      const uint8_t* arow = gImgAll + (size_t)y * ROW_B;
       for (int xb = 0; xb < ROW_B; xb++) {
         const uint8_t* p = lrow + xb * 8;
         uint8_t m = 0;
-        if (p[0] == k) m |= 0x80;
-        if (p[1] == k) m |= 0x40;
-        if (p[2] == k) m |= 0x20;
-        if (p[3] == k) m |= 0x10;
-        if (p[4] == k) m |= 0x08;
-        if (p[5] == k) m |= 0x04;
-        if (p[6] == k) m |= 0x02;
-        if (p[7] == k) m |= 0x01;
-        nrow[xb] = (uint8_t)(arow[xb] | m);
+        if (p[0] == drop) m |= 0x80;
+        if (p[1] == drop) m |= 0x40;
+        if (p[2] == drop) m |= 0x20;
+        if (p[3] == drop) m |= 0x10;
+        if (p[4] == drop) m |= 0x08;
+        if (p[5] == drop) m |= 0x04;
+        if (p[6] == drop) m |= 0x02;
+        if (p[7] == drop) m |= 0x01;
+        const uint8_t keep = (uint8_t)(prow[xb] & ~m);         // 本轮仍要推的像素
+        prow[xb] = keep;
+        orow[xb] = (uint8_t)(arow[xb] & ~keep);                // old = 不推的那些
       }
     }
-    imgPass(tp, gImgAcc, gImgNew);
-    memcpy(gImgAcc, gImgNew, PLANE_BYTES);
+    imgPass(IMG_ROUNDS[r - 1], gImgOld, gImgAll);
     beat();
   }
   uint32_t tDrive = millis() - tDrive0;

@@ -281,7 +281,7 @@ body.busy .slow:not(.on){opacity:.4;pointer-events:none}   /* 当前模式那个
 </div>
 
 <div id="p-im" style="display:none">
- <div class="card"><h2>上传照片 → 24 档灰</h2>
+ <div class="card"><h2>上传照片 → 20 档灰</h2>
   <input type="file" id="ifile" accept="image/*" multiple>
   <label>新图默认裁切位置 <span id="ianchv">0.50</span>（0 = 上缘，1 = 下缘）</label>
   <input type="range" id="ianch" min="0" max="1" step="0.02" value="0.5">
@@ -291,7 +291,7 @@ body.busy .slow:not(.on){opacity:.4;pointer-events:none}   /* 当前模式那个
    <button class="btn" onclick="iAnchor(1)">下</button>
    <button class="btn" onclick="iClear()">清空列表</button>
   </div>
-  <div class="hint">选图后点缩略图可以拖动、滚轮/按钮缩放，框里看到的就是上屏内容；缩略图本身就是 24 档上屏效果（同一套 2%/99% 拉伸与分档）。</div>
+  <div class="hint">选图后点缩略图可以拖动、滚轮/按钮缩放，框里看到的就是上屏内容；缩略图本身就是 20 档上屏效果（同一套 2%/99% 拉伸与分档）。</div>
  </div>
  <div class="card"><h2>待上传<span class="small" style="float:right" id="icnt">0 张</span></h2>
   <div id="ilist"></div>
@@ -514,20 +514,21 @@ function logClear(){
 // ---- 图片上传：网页里裁切 + 灰度 + 打包 8 位 BMP（设备只收成品）
 // 24 档反射率表现在由设备下发（/api/ref）：以前这里硬编码了一份，改档位就得改两处，
 // 一处漏了预览就和屏上不一样。取不到表就不让上传，宁可不传也不传错。
-var REF=null;
+var REF=null,SHDW=1.2;
 function refLoad(){
  fetch('/api/ref').then(function(r){return r.json()}).then(function(o){
-  if(o&&o.ref&&o.ref.length===25)REF=o.ref;}).catch(function(){});
+  if(o&&o.ref&&o.ref.length>=2){REF=o.ref;if(o.shadow)SHDW=o.shadow}}).catch(function(){});
 }
 var IMGS=[],iBusy=false;
 function pad2(n){return n<10?'0'+n:''+n}
 function slug(s){var r=s.replace(/\.[^.]+$/,'').replace(/[^A-Za-z0-9_-]/g,'').substring(0,20);return r||'img'}
 function iLut(lo,hi){
  if(!REF)return null;
- var cut=[],i,lut=new Uint8Array(256);
- for(i=0;i<24;i++)cut.push((REF[i]+REF[i+1])/2);
+ var n=REF.length-1,cut=[],i,lut=new Uint8Array(256);
+ for(i=0;i<n;i++)cut.push((REF[i]+REF[i+1])/2);
  for(var v=0;v<256;v++){var L=(v-lo)/Math.max(1,hi-lo);if(L<0)L=0;if(L>1)L=1;
-  var lv=0;for(i=0;i<24;i++)if(L>=cut[i])lv=i+1;lut[v]=Math.round(REF[lv]*255)}
+  if(SHDW>1&&L<0.5)L=0.5*Math.pow(L/0.5,SHDW);
+  var lv=0;for(i=0;i<n;i++)if(L>=cut[i])lv=i+1;lut[v]=Math.round(REF[lv]*255)}
  return lut
 }
 // 和固件 imgLoad 一致的 2%/99% 分位拉伸：两端口径一字不差，预览才可信
@@ -905,7 +906,7 @@ static void sendImgPreview()
     const uint8_t* src = gImgLv + (size_t)(y * 2) * IMG_W;   // 2x2 取左上，400x240
     for (int x = 0; x < PREV_W; x++) {
       uint8_t lv = src[x * 2];
-      row[x] = (lv >= 24) ? 255 : (uint8_t)(IMG_REF[lv] * 255.0f);
+      row[x] = (lv >= IMG_NLV) ? 255 : (uint8_t)(IMG_REF[lv] * 255.0f);
     }
   }
   web.setContentLength(fileSize);
@@ -1510,10 +1511,11 @@ static void handleThumb()
   }
   f.close();
 
-  // 分位拉伸 + 24 档分档（和出图同一份实现），再把级号还原成灰度
+  // 分位拉伸 + 20 档分档（和出图同一份实现），再把级号还原成灰度
   static uint8_t lvl[256], lut[256];
-  bmpLevelLut(hist, tot, IMG_REF, lvl);
-  for (int v = 0; v < 256; v++) lut[v] = (lvl[v] >= 24) ? 255 : (uint8_t)(IMG_REF[lvl[v]] * 255.0f + 0.5f);
+  bmpLevelLut(hist, tot, IMG_REF, IMG_NLV, IMG_SHADOW, lvl);
+  for (int v = 0; v < 256; v++)
+    lut[v] = (lvl[v] >= IMG_NLV) ? 255 : (uint8_t)(IMG_REF[lvl[v]] * 255.0f + 0.5f);
   for (uint32_t i = 0; i < tot; i++) g[i] = lut[g[i]];
 
   // 就地上下翻：BMP 正高度要求底行在前（g 是图上缘在前）
@@ -1532,22 +1534,25 @@ static void handleThumb()
   web.sendContent((const char*)b, fsz);
 }
 
-// 24 档反射率表 / TP 表下发给网页：网页上传预览必须和板子用同一份，
+// 20 档反射率表 / 每轮帧数下发给网页：网页上传预览必须和板子用同一份，
 // 以前 JS 里硬编码了 25 个 float，改档位就分叉
 static void handleRef()
 {
   String o = "{\"ref\":[";
   char f[16];
-  for (int i = 0; i < 25; i++) {
+  for (int i = 0; i <= IMG_NLV; i++) {
     snprintf(f, sizeof(f), i ? ",%.4f" : "%.4f", IMG_REF[i]);
     o += f;
   }
-  o += "],\"tp\":[";
-  for (int i = 0; i < 24; i++) {
-    snprintf(f, sizeof(f), i ? ",%u" : "%u", (unsigned)IMG_TP[i]);
+  o += "],\"rounds\":[";
+  for (int i = 0; i < IMG_NLV; i++) {
+    snprintf(f, sizeof(f), i ? ",%u" : "%u", (unsigned)IMG_ROUNDS[i]);
     o += f;
   }
-  o += "]}";
+  o += "],\"shadow\":";
+  snprintf(f, sizeof(f), "%.2f", (double)IMG_SHADOW);
+  o += f;
+  o += "}";
   web.send(200, "application/json", o);
 }
 
